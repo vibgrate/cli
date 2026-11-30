@@ -237,6 +237,18 @@ function parseGoMod(content: string): {
 }
 
 /**
+ * Extract `major.minor` from a Go toolchain identifier (`goX.Y` or `goX.Y.Z`).
+ * Rejects `auto`, `local`, `default`, release candidates, and malformed names.
+ */
+function parseGoToolchainName(name: string): string | undefined {
+  const match = /^go(\d+)\.(\d+)(?:\.(\d+))?$/.exec(name);
+  if (!match) return undefined;
+  const parts = [match[1]!, match[2]!, match[3]].filter((part): part is string => part !== undefined);
+  if (parts.some((part) => !/^(0|[1-9]\d*)$/.test(part))) return undefined;
+  return `${Number(match[1])}.${Number(match[2])}`;
+}
+
+/**
  * A top-level `toolchain` line. `version` is major.minor for `goX.Y` or
  * `goX.Y.Z`. `default`, a release candidate, and any other name are a
  * directive with no version.
@@ -244,11 +256,45 @@ function parseGoMod(content: string): {
 function readToolchainDirective(line: string): { isDirective: boolean; version?: string } {
   const code = stripGoComment(line).trim();
   if (!/^toolchain(?:\s|$)/.test(code)) return { isDirective: false };
-  const match = /^toolchain\s+go(\d+)\.(\d+)(?:\.(\d+))?$/.exec(code);
+  const match = /^toolchain\s+(\S+)$/.exec(code);
   if (!match) return { isDirective: true };
-  const parts = [match[1]!, match[2]!, match[3]].filter((part): part is string => part !== undefined);
-  if (parts.some((part) => !/^(0|[1-9]\d*)$/.test(part))) return { isDirective: true };
-  return { isDirective: true, version: `${Number(match[1])}.${Number(match[2])}` };
+  return { isDirective: true, version: parseGoToolchainName(match[1]!) };
+}
+
+/**
+ * Parse `GOTOOLCHAIN=...` from a `go.env` file.
+ * Ignores comments, blank lines, empty values, `auto`, `local`, and `default`.
+ */
+function parseGoEnvToolchain(content: string): string | undefined {
+  let version: string | undefined;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = /^GOTOOLCHAIN\s*=\s*(.*)$/.exec(trimmed);
+    if (!match) continue;
+    let value = match[1]!.replace(/\s+#.*$/, '').trim();
+    if (
+      value.length >= 2
+      && ((value[0] === '"' && value.endsWith('"')) || (value[0] === "'" && value.endsWith("'")))
+    ) {
+      value = value.slice(1, -1).trim();
+    }
+    if (!value) continue;
+    const parsed = parseGoToolchainName(value);
+    if (parsed) version = parsed;
+    else if (value === 'auto' || value === 'local' || value === 'default') version = undefined;
+  }
+  return version;
+}
+
+async function readGoEnvToolchain(dir: string, cache?: FileCache): Promise<string | undefined> {
+  const goEnvPath = path.join(dir, 'go.env');
+  try {
+    const content = cache ? await cache.readTextFile(goEnvPath) : await readTextFile(goEnvPath);
+    return parseGoEnvToolchain(content);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -541,7 +587,8 @@ async function scanOneGoProject(
   
   const content = cache ? await cache.readTextFile(manifestFile) : await readTextFile(manifestFile);
   const { goVersion, toolchainVersion, deps: allDeps, tools } = parseGoMod(content);
-  const runtimeVersion = effectiveGoRuntime(goVersion, toolchainVersion);
+  const effectiveToolchain = toolchainVersion ?? (await readGoEnvToolchain(dir, cache));
+  const runtimeVersion = effectiveGoRuntime(goVersion, effectiveToolchain);
 
   // Indirect requires stay out of the scan unless they provide a `tool`
   // package. Those modules are development dependencies. A module that is
