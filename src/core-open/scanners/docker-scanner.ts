@@ -248,12 +248,98 @@ async function parseDockerfile(filePath: string, cache?: FileCache): Promise<Doc
 }
 
 /**
+ * Parse a `.env` file (`KEY=VALUE` lines, `#` comments ignored, no shell execution).
+ */
+function parseEnvFile(content: string): Map<string, string> {
+  const env = new Map<string, string>();
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+    if (!match) continue;
+    let value = stripDockerfileComment(match[2]).trim();
+    if (value.length >= 2) {
+      const quote = value[0];
+      if ((quote === '"' || quote === "'") && value.endsWith(quote)) {
+        value = value.slice(1, -1);
+      }
+    }
+    env.set(match[1], value);
+  }
+  return env;
+}
+
+async function readComposeEnv(composePath: string, cache?: FileCache): Promise<Map<string, string>> {
+  const envPath = path.join(path.dirname(composePath), '.env');
+  try {
+    const content = cache
+      ? await cache.readTextFile(envPath)
+      : await readTextFile(envPath);
+    return parseEnvFile(content);
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Expand `$NAME`, `${NAME}`, and `${NAME:-default}` in a Compose `image:` value.
+ * Returns null if any variable cannot be resolved.
+ */
+function substituteComposeEnv(input: string, env: ReadonlyMap<string, string>): string | null {
+  const pieces = input.split('$$');
+  const resolved: string[] = [];
+  for (const piece of pieces) {
+    let current = piece;
+    let expanded: string | null = null;
+    for (let depth = 0; depth < 8; depth++) {
+      let missing = false;
+      const next = current.replace(
+        /\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-)([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+        (
+          _match,
+          braced: string | undefined,
+          op: string | undefined,
+          fallback: string | undefined,
+          bare: string | undefined,
+        ) => {
+          const name = braced ?? bare ?? '';
+          const val = env.get(name);
+          if (op === ':-') {
+            return val !== undefined && val !== '' ? val : (fallback ?? '');
+          }
+          if (val === undefined) {
+            missing = true;
+            return '';
+          }
+          return val;
+        },
+      );
+      if (missing) {
+        expanded = null;
+        break;
+      }
+      if (next === current) {
+        expanded = current;
+        break;
+      }
+      current = next;
+    }
+    if (expanded === null) return null;
+    resolved.push(expanded);
+  }
+  const joined = resolved.join('$');
+  if (UNRESOLVED_DOCKER_ARG.test(joined)) return null;
+  return joined;
+}
+
+/**
  * Parse docker-compose.yml to extract image references.
  */
 async function parseDockerCompose(filePath: string, cache?: FileCache): Promise<DockerImage[]> {
   const content = cache 
     ? await cache.readTextFile(filePath)
     : await readTextFile(filePath);
+  const env = await readComposeEnv(filePath, cache);
   
   const images: DockerImage[] = [];
   
@@ -263,9 +349,18 @@ async function parseDockerCompose(filePath: string, cache?: FileCache): Promise<
   let match: RegExpExecArray | null;
 
   while ((match = imageRegex.exec(content)) !== null) {
-    const imageRef = match[1].trim().replace(/["']/g, ''); // Remove quotes
-    
-    const parsed = parseDockerImage(imageRef);
+    const rawRef = match[1].trim().replace(/["']/g, ''); // Remove quotes
+    const resolved = substituteComposeEnv(rawRef, env);
+    if (
+      resolved === null
+      || resolved === ''
+      || /\s/.test(resolved)
+      || resolved.includes('$')
+    ) {
+      continue;
+    }
+
+    const parsed = parseDockerImage(resolved);
     images.push({
       name: recordedDockerImageName(parsed),
       currentTag: parsed.tag || 'latest',
