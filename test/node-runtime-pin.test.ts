@@ -132,6 +132,52 @@ describe('Node runtime pin files', () => {
         expect(projects[0]!.runtimeLatest).toBeUndefined();
         expect(projects[0]!.runtimeMajorsBehind).toBeUndefined();
       });
+
+      it.each(['nodejs 20.11.1', 'node 20.11.1'])(
+        'reads %s from .tool-versions and computes runtime lag',
+        async (line) => {
+          const root = makeRoot();
+          write(root, 'package.json', JSON.stringify({ name: 'tool-versions-app' }));
+          write(root, '.tool-versions', `# comment\n\npython 3.12.0\n${line} # inline\n`);
+
+          const projects = await scan(root, cache());
+          expect(projects).toHaveLength(1);
+          const project = projects[0]!;
+          expect(project.runtime).toBe('20.11.1');
+          const lag = nodeLag('20.11.1');
+          expect(project.runtimeLatest).toBe(lag.latest);
+          expect(project.runtimeMajorsBehind).toBe(lag.behind);
+        },
+      );
+
+      it('prefers .nvmrc and engines.node over .tool-versions', async () => {
+        const root = makeRoot();
+        write(root, 'nvmrc/package.json', JSON.stringify({ name: 'nvmrc-wins' }));
+        write(root, 'nvmrc/.nvmrc', '18.20.4\n');
+        write(root, 'nvmrc/.tool-versions', 'nodejs 20.11.1\n');
+
+        write(
+          root,
+          'engines/package.json',
+          JSON.stringify({ name: 'engines-wins', engines: { node: '>=22' } }),
+        );
+        write(root, 'engines/.tool-versions', 'nodejs 20.11.1\n');
+
+        const projects = await scan(root, cache());
+        const byPath = new Map(projects.map((project) => [project.path, project.runtime]));
+        expect(byPath.get('nvmrc')).toBe('18.20.4');
+        expect(byPath.get('engines')).toBe('>=22');
+      });
+
+      it('leaves runtime empty for system or unmappable .tool-versions entries', async () => {
+        const root = makeRoot();
+        write(root, 'package.json', JSON.stringify({ name: 'system-app' }));
+        write(root, '.tool-versions', '# asdf pins\n\nnodejs system\n');
+
+        const projects = await scan(root, cache());
+        expect(projects).toHaveLength(1);
+        expect(projects[0]!.runtime).toBeUndefined();
+      });
     });
   }
 });

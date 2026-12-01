@@ -96,9 +96,30 @@ async function readOptionalProjectFile(
 }
 
 /**
+ * Node version from `.tool-versions` (`nodejs 20.11.1` or `node 20.11.1`).
+ * Comments and blank lines are ignored. Non-version tokens such as `system`
+ * or `ref:...` are skipped unless `normalizeNodePin` maps them.
+ */
+function nodeVersionFromToolVersions(content: string, catalog: RuntimeCatalog): string | undefined {
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    const tool = parts[0]!.toLowerCase();
+    if (tool !== 'nodejs' && tool !== 'node') continue;
+    for (const part of parts.slice(1)) {
+      const pinned = normalizeNodePin(part, catalog);
+      if (pinned) return pinned;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Runtime pin for a package without `engines.node`.
- * `volta.node` wins over `.nvmrc`, which wins over `.node-version`. A value
- * that cannot be mapped is skipped so a later signal can still apply.
+ * `volta.node` wins over `.nvmrc`, `.node-version`, and `.tool-versions`.
+ * A value that cannot be mapped is skipped so a later signal can still apply.
  */
 async function nodeRuntimeFromPins(
   pj: PackageJson,
@@ -117,6 +138,11 @@ async function nodeRuntimeFromPins(
     const token = nodePinToken(content);
     if (!token) continue;
     const pinned = normalizeNodePin(token, catalog);
+    if (pinned) return pinned;
+  }
+  const toolVersions = await readOptionalProjectFile(dir, '.tool-versions', cache);
+  if (toolVersions !== undefined) {
+    const pinned = nodeVersionFromToolVersions(toolVersions, catalog);
     if (pinned) return pinned;
   }
   return undefined;
