@@ -1128,6 +1128,29 @@ function parsePipfile(content: string): PythonDependency[] {
   return deps;
 }
 
+/**
+ * Split a comma-separated requirement list such as `requests>=2.31, flask>=3.0`.
+ * A comma only separates requirements when a package name follows it, so the
+ * commas inside one specifier (`flask>=3.0,<4`) or its extras (`pkg[a,b]`) stay.
+ */
+function splitRequirementList(line: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '[') depth++;
+    else if (ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]!))) break;
+    else if (ch === ',' && depth === 0 && /^\s*[A-Za-z0-9]/.test(line.slice(i + 1))) {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
+}
+
 function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersion?: string; name?: string } {
   const result: { deps: PythonDependency[]; pythonVersion?: string; name?: string } = { deps: [] };
 
@@ -1144,13 +1167,16 @@ function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersi
     const pyReqMatch = optionsSection[1]!.match(/^\s*python_requires\s*=\s*(.+)$/m);
     if (pyReqMatch) result.pythonVersion = pyReqMatch[1]!.trim();
 
-    // Parse install_requires — multiline continuation with indented lines
-    const installReqMatch = optionsSection[1]!.match(/install_requires\s*=\s*\n((?:\s+.*\n?)*)/);
+    // Parse install_requires: a value on the same line as the key (one
+    // requirement or a comma-separated list), indented continuation lines, or both.
+    const installReqMatch = optionsSection[1]!.match(/install_requires[ \t]*=[ \t]*([^\n]*)\n?((?:\s+.*\n?)*)/);
     if (installReqMatch) {
-      const block = installReqMatch[1]!;
-      for (const line of block.split('\n')) {
-        const dep = parseRequirementLine(line);
-        if (dep) result.deps.push(dep);
+      const lines = [installReqMatch[1]!, ...installReqMatch[2]!.split('\n')];
+      for (const line of lines) {
+        for (const requirement of splitRequirementList(line)) {
+          const dep = parseRequirementLine(requirement);
+          if (dep) result.deps.push(dep);
+        }
       }
     }
   }
