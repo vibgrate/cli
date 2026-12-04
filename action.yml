@@ -12,13 +12,13 @@ inputs:
     required: false
     default: '.'
   format:
-    description: 'Output format (sarif, json, md, ...).'
+    description: 'Output format (sarif, json, md, text).'
     required: false
     default: 'sarif'
   output:
-    description: 'Output file path.'
+    description: 'Output file path. Defaults to vibgrate.sarif, vibgrate.json, vibgrate.md, or vibgrate.txt matching format.'
     required: false
-    default: 'vibgrate.sarif'
+    default: ''
   fail-on:
     description: 'Fail the job on findings of this severity or higher (e.g. "error"). Empty = never fail on findings.'
     required: false
@@ -135,6 +135,21 @@ runs:
       run: |
         set -euo pipefail
         extra=()
+        # Resolve default output file from format when output is not explicitly set.
+        output_file="${INPUT_OUTPUT#"${INPUT_OUTPUT%%[![:space:]]*}"}"
+        output_file="${output_file%"${output_file##*[![:space:]]}"}"
+        if [ -z "${output_file}" ]; then
+          case "${INPUT_FORMAT}" in
+            sarif) output_file="vibgrate.sarif" ;;
+            json) output_file="vibgrate.json" ;;
+            md) output_file="vibgrate.md" ;;
+            text) output_file="vibgrate.txt" ;;
+            *)
+              echo "::error::format must be one of sarif, json, md, text (got '${INPUT_FORMAT}')."
+              exit 1
+              ;;
+          esac
+        fi
         # Validated before the image probe so a bad value never starts a scan.
         # "0" is a real threshold; only an empty string means the gate is off.
         fail_on_epss=""
@@ -225,7 +240,7 @@ runs:
         fi
         # Declare the output before the scan: `fail-on` exits non-zero on
         # findings, and downstream consumers still need the artifact path.
-        echo "output-file=${INPUT_OUTPUT}" >> "$GITHUB_OUTPUT"
+        echo "output-file=${output_file}" >> "$GITHUB_OUTPUT"
         # `--no-graph`: this Action's job is the CI scan result — the DriftScore
         # and findings it emits as SARIF. The code map (`.vibgrate/graph.json`) is a
         # separate local artifact most CI runs don't consume, so it stays off by
@@ -239,7 +254,7 @@ runs:
           "${IMAGE}:${INPUT_TAG}" \
           scan "${INPUT_PATH}" \
           --format "${INPUT_FORMAT}" \
-          --out "${INPUT_OUTPUT}" \
+          --out "${output_file}" \
           --no-graph \
           "${extra[@]}"
 
@@ -285,5 +300,5 @@ runs:
       if: ${{ always() && inputs.upload-sarif == 'true' && inputs.format == 'sarif' }}
       uses: github/codeql-action/upload-sarif@v3
       with:
-        sarif_file: ${{ inputs.output }}
+        sarif_file: ${{ steps.scan.outputs.output-file }}
         category: ${{ inputs.category }}
