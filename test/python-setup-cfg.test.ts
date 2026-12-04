@@ -83,6 +83,27 @@ describe('setup.cfg install_requires', () => {
         ]);
       });
 
+      it('stops a same-line value at an unindented key after a blank line', async () => {
+        expect(await packagesFor([
+          'install_requires = requests>=2.31',
+          '',
+          'python_requires = >=3.10',
+        ], cached)).toEqual([
+          ['requests', '>=2.31'],
+        ]);
+      });
+
+      it('stops an indented-only value at an unindented key after a blank line', async () => {
+        expect(await packagesFor([
+          'install_requires =',
+          '    requests>=2.31',
+          '',
+          'python_requires = >=3.10',
+        ], cached)).toEqual([
+          ['requests', '>=2.31'],
+        ]);
+      });
+
       it('leaves python_requires in the same section alone', async () => {
         expect(await packagesFor([
           'python_requires = >=3.10',

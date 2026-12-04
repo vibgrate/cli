@@ -1169,7 +1169,9 @@ function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersi
 
     // Parse install_requires: a value on the same line as the key (one
     // requirement or a comma-separated list), indented continuation lines, or both.
-    const installReqMatch = optionsSection[1]!.match(/install_requires[ \t]*=[ \t]*([^\n]*)\n?((?:\s+.*\n?)*)/);
+    // A continuation line must be indented, so the next unindented key after a
+    // blank line is not read as a requirement.
+    const installReqMatch = optionsSection[1]!.match(/install_requires[ \t]*=[ \t]*([^\n]*)((?:\n(?:[ \t]*\n)*[ \t]+\S[^\n]*)*)/);
     if (installReqMatch) {
       const lines = [installReqMatch[1]!, ...installReqMatch[2]!.split('\n')];
       for (const line of lines) {
