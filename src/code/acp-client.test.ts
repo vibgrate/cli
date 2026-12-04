@@ -112,7 +112,10 @@ describe('runAcpSession against a fake Grok-Build-shaped agent', () => {
     const calls = events.filter((e) => e.type === 'tool-call') as Extract<AgentEvent, { type: 'tool-call' }>[];
     expect(calls.map((c) => c.name)).toEqual(['search_code', 'read_file', 'edit_file']);
     expect(events.filter((e) => e.type === 'tool-result')).toHaveLength(3);
-    expect(events.some((e) => e.type === 'thinking')).toBe(true);
+    const thoughts = events.filter((e): e is Extract<AgentEvent, { type: 'thinking' }> => e.type === 'thinking');
+    expect(thoughts.some((e) => e.text.includes('Find the timeout'))).toBe(true);
+    expect(thoughts.every((e) => e.group === 1)).toBe(true);
+    expect(thoughts.some((e) => e.final === true)).toBe(true);
     // The diff seen in tool_call + tool_call_update + the fs write is ONE change.
     expect(events.filter((e) => e.type === 'change')).toHaveLength(1);
     const card = events.find((e) => e.type === 'changes-summary') as Extract<AgentEvent, { type: 'changes-summary' }>;
@@ -127,6 +130,33 @@ describe('runAcpSession against a fake Grok-Build-shaped agent', () => {
     expect(view.changesCards).toBe(1);
     expect(view.items.map((i) => i.kind)).toEqual(['activity', 'answer', 'changes']);
     expect(view.answer).toBe('Set the timeout to 30 in src/a.ts.');
+  });
+
+  it('consecutive thought chunks (with usage in between) stay one thinking group', async () => {
+    const dir = workspace({ 'src/a.ts': SRC });
+    const events: AgentEvent[] = [];
+    await runAcpSession({
+      command: agent(dir, {
+        turns: [
+          {
+            steps: [
+              { type: 'thought', text: 'hmm' },
+              { type: 'thought', text: ' still' },
+              { type: 'message', text: 'The timeout is in src/a.ts.' },
+            ],
+          },
+        ],
+      }),
+      cwd: dir,
+      instruction: 'where is timeout?',
+      onEvent: (e) => events.push(e),
+      approve: async () => true,
+    });
+    const thoughts = events.filter((e): e is Extract<AgentEvent, { type: 'thinking' }> => e.type === 'thinking');
+    expect(thoughts.filter((e) => e.text).map((e) => e.text).join('')).toBe('hmm still');
+    expect(new Set(thoughts.map((e) => e.group))).toEqual(new Set([1]));
+    expect(thoughts.some((e) => e.final)).toBe(true);
+    expect(visibleTranscript([...events.map((e) => ({ event: 'event', ...e })), { event: 'done', result: { finalText: 'The timeout is in src/a.ts.' } }]).thinkingBlocks).toBe(1);
   });
 
   it('a rejected permission writes nothing and shows no Changes card', async () => {

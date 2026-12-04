@@ -26,6 +26,12 @@ export interface VisibleTranscript {
   changesCards: number;
   /** Permission cards shown. */
   permissionCards: number;
+  /**
+   * Collapsed thinking pauses (consecutive `thinking` frames, including those
+   * interleaved with telemetry, count as one). Hosts render each as a single
+   * expandable "Thinking…" line.
+   */
+  thinkingBlocks: number;
   /** The last turn's final answer text ('' when the turn produced none). */
   answer: string;
   /** Lines a host hides by default, by event type (raw tool rows, thinking, …). */
@@ -37,6 +43,25 @@ type Line = Record<string, unknown>;
 /** Collapse whitespace so "same answer" comparisons ignore reflow. */
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
+/** Frames that must not split a live thinking block (HOST_UI.md collapse). */
+const THINKING_QUIET = new Set([
+  'thinking',
+  'metrics',
+  'usage',
+  'step',
+  'activity',
+  'progress',
+  'change',
+  'changes-summary',
+  'notice',
+  'checkpoint',
+  'compact',
+  'capsule',
+  'capsule-delta',
+  'session-graph',
+  'map_build',
+]);
+
 export function visibleTranscript(lines: readonly Line[]): VisibleTranscript {
   const items: VisibleItem[] = [];
   const hidden: Record<string, number> = {};
@@ -47,6 +72,8 @@ export function visibleTranscript(lines: readonly Line[]): VisibleTranscript {
   let answer = '';
   let changesCards = 0;
   let permissionCards = 0;
+  let thinkingBlocks = 0;
+  let thinkingOpen = false;
 
   const hide = (key: string): void => {
     hidden[key] = (hidden[key] ?? 0) + 1;
@@ -78,6 +105,7 @@ export function visibleTranscript(lines: readonly Line[]): VisibleTranscript {
         continue;
       }
       if (type === 'assistant') {
+        thinkingOpen = false;
         const text = String(line.text ?? '').trim();
         if (text) {
           items.push({ kind: 'message', text });
@@ -85,25 +113,38 @@ export function visibleTranscript(lines: readonly Line[]): VisibleTranscript {
         }
         continue;
       }
+      if (type === 'thinking') {
+        if (!thinkingOpen) {
+          thinkingBlocks++;
+          thinkingOpen = true;
+        }
+        hide(type);
+        continue;
+      }
+      if (!THINKING_QUIET.has(type)) thinkingOpen = false;
       hide(type || 'unknown');
       continue;
     }
     if (ev === 'approve-request') {
+      thinkingOpen = false;
       permissionCards++;
       const action = (line.action ?? {}) as Record<string, unknown>;
       items.push({ kind: 'permission', text: String(action.kind ?? 'action') });
       continue;
     }
     if (ev === 'user-question') {
+      thinkingOpen = false;
       items.push({ kind: 'question', text: String(line.question ?? '') });
       continue;
     }
     if (ev === 'error') {
+      thinkingOpen = false;
       items.push({ kind: 'error', text: String(line.message ?? '') });
       turn++;
       continue;
     }
     if (ev === 'done') {
+      thinkingOpen = false;
       const result = (line.result ?? {}) as { finalText?: unknown };
       const finalText = typeof result.finalText === 'string' ? result.finalText.trim() : '';
       answer = finalText;
@@ -131,6 +172,7 @@ export function visibleTranscript(lines: readonly Line[]): VisibleTranscript {
     activityLines: activityIndex.size,
     changesCards,
     permissionCards,
+    thinkingBlocks,
     answer,
     hidden,
   };

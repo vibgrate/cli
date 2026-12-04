@@ -437,8 +437,7 @@ function removeMcp(file: string, target: McpTarget): boolean {
 
 /**
  * Below this many mapped files the nudge honestly says searching is fine.
- * Shared by `vg install` and the post-build instruction refresh so both write
- * the same variant.
+ * Shared by `vg install` and `vg install --refresh` so both write the same variant.
  */
 export const SMALL_REPO_FILES = 150;
 
@@ -453,9 +452,9 @@ export interface RefreshedInstruction {
 
 /**
  * Bring previously-installed assistant instructions up to the current content
- * version (INSTALL_CONTENT_VERSION). Called after every successful `vg` build,
- * so evolved instructions reach existing repos the first time a new CLI
- * version builds there — no re-run of `vg install` needed.
+ * version (INSTALL_CONTENT_VERSION). `vg install --refresh` is the command
+ * that writes them. `vg scan` and `vg build` do not: a scan stays read-only
+ * on the tree it was pointed at.
  *
  * Ownership rules — this must never clobber user-authored content:
  *  - a file with a `vg:v<N>` marker is ours; refreshed when N is older.
@@ -520,15 +519,23 @@ function readTextSafe(file: string): string | null {
 }
 
 function writeNudge(file: string, target: NudgeTarget, smallRepo: boolean, client?: string): void {
+  // Keep the client the file already names, and the small-repo wording when
+  // it is already there. Two assistants share AGENTS.md; a refresh must not
+  // rename `--client=` to whichever assistant runs last.
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const named = /--client=([A-Za-z0-9_-]+)/.exec(existing)?.[1];
+  const keptClient = named || client;
+  const keptSmall = /searching files directly is fine/.test(existing) ? true : smallRepo;
+  const markdown = nudgeMarkdown(keptSmall, keptClient);
   if (target.kind === 'file') {
     // Dedicated rule file owned by vg (Cursor .mdc needs frontmatter).
     const body = file.endsWith('.mdc')
-      ? `---\ndescription: vg code graph\nalwaysApply: true\n---\n${stripMarkers(nudgeMarkdown(smallRepo, client))}`
-      : stripMarkers(nudgeMarkdown(smallRepo, client));
+      ? `---\ndescription: vg code graph\nalwaysApply: true\n---\n${stripMarkers(markdown)}`
+      : stripMarkers(markdown);
     writeFileEnsured(file, `${body}\n`);
     return;
   }
-  upsertBlock(file, nudgeMarkdown(smallRepo, client));
+  upsertBlock(file, markdown);
 }
 
 function upsertBlock(file: string, block: string): void {

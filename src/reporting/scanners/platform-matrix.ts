@@ -175,10 +175,10 @@ export async function scanPlatformMatrix(rootDir: string, cache?: FileCache): Pr
   // OS assumptions
   result.osAssumptions = [...osAssumptions].sort();
 
-  // .NET target frameworks from .csproj/.vbproj files
+  // .NET target frameworks from .csproj/.fsproj/.vbproj files
   const csprojFiles = cache
-    ? await cache.findFiles(rootDir, (name) => name.endsWith('.csproj') || name.endsWith('.vbproj'))
-    : await findFiles(rootDir, (name) => name.endsWith('.csproj') || name.endsWith('.vbproj'));
+    ? await cache.findFiles(rootDir, (name) => name.endsWith('.csproj') || name.endsWith('.fsproj') || name.endsWith('.vbproj'))
+    : await findFiles(rootDir, (name) => name.endsWith('.csproj') || name.endsWith('.fsproj') || name.endsWith('.vbproj'));
   const tfms = new Set<string>();
   for (const csprojPath of csprojFiles) {
     try {

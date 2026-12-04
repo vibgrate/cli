@@ -74,7 +74,7 @@ describe('scan continues locally when a plan limit blocks the push', () => {
 
   async function runScan(extraArgs: string[] = []): Promise<void> {
     await scanCommand.parseAsync(
-      [dir, '--no-graph', '--no-local-artifacts', '--quiet', ...extraArgs],
+      [dir, '--push', '--no-graph', '--no-local-artifacts', '--quiet', ...extraArgs],
       { from: 'user' },
     );
   }

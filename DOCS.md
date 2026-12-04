@@ -151,7 +151,7 @@ For a quick overview, see the [README](./README.md). This document covers everyt
 
 ## How It Works
 
-Vibgrate recursively scans your repository for `package.json` (Node/TypeScript), `.sln`/`.csproj` (.NET), Python manifests, and Java build manifests. For each project it discovers, it:
+Vibgrate recursively scans your repository for `package.json` (Node/TypeScript), `.sln`/`.csproj`/`.fsproj` (.NET), Python manifests, and Java build manifests. For each project it discovers, it:
 
 1. **Detects** the runtime version, target framework, and all dependencies
 2. **Queries** the npm/NuGet registry for latest stable versions (with built-in caching and concurrency control)
@@ -188,7 +188,7 @@ This section summarizes what the CLI supports today and how to use each capabili
 Vibgrate evaluates **upgrade drift** in depth for:
 
 - **Node.js / TypeScript** (`package.json`, lockfiles)
-- **.NET** (`.sln`, `.csproj`). A `<PackageReference>` with no `Version` takes its version from the nearest `Directory.Packages.props` between that project and the directory you scanned. The package id matches without regard to letter case. `VersionOverride` on the reference wins. A reference with no resolvable version stays in the result with version `unknown`. A project that sets neither `TargetFramework` nor `TargetFrameworks` takes them from the nearest `Directory.Build.props` between that project and the directory you scanned. A value in the project file wins. A value that contains `$(` is not reported as a runtime.
+- **.NET** (`.sln`, `.csproj`, `.fsproj`). A `<PackageReference>` with no `Version` takes its version from the nearest `Directory.Packages.props` between that project and the directory you scanned. The package id matches without regard to letter case. `VersionOverride` on the reference wins. A reference with no resolvable version stays in the result with version `unknown`. A project that sets neither `TargetFramework` nor `TargetFrameworks` takes them from the nearest `Directory.Build.props` between that project and the directory you scanned. A value in the project file wins. A value that contains `$(` is not reported as a runtime.
 - **Python** (`requirements.txt`, `pyproject.toml`-style manifests). `-r` and `--requirement` include another requirements file, relative to the file that names it, and the included path must stay inside the directory being scanned. A package reached through more than one include is reported once. `-c` and `--constraint` fill in a version only when a requirement does not already name one, and never add a package that appears only in the constraint file. Development requirements stay development when the top-level file name is a dev or test requirements file. Requirements comments introduced by whitespace then `#` are ignored; URL fragments such as `#egg=` are preserved.
 - **Java** (`pom.xml`, Gradle-style manifests). Which Maven profiles, scopes, and Gradle configurations become a `vg scan` row or a `vg build` edge is in [Maven and Gradle manifests](#maven-and-gradle-manifests).
 
@@ -5542,7 +5542,7 @@ A near-duplicate code-scanning alert is expected in that case. If the vulnerabil
 
 | Field | What it holds |
 | ----- | ------------- |
-| `ruleId` | `vibgrate/vulnerability` on every vulnerability result. The rule is listed once, in the order that id first appears among the findings (after any drift rules). |
+| `ruleId` | The advisory id (`GHSA-…` or `CVE-…`). Each advisory is its own rule, so a counter that groups by rule id counts advisories. Drift rules keep their `vibgrate/…` ids. |
 | `level` | `error` for critical and high, `warning` for moderate, `note` for low and unknown. |
 | `message.text` | Starts with `package@version:` and the advisory id. When an alias starts with `CVE-` and that alias is not already the advisory id, the first such alias is added in parentheses. Further CVE aliases stay in `properties.aliases`. |
 | `locations[0].physicalLocation.artifactLocation.uri` | The package name. |
@@ -5557,7 +5557,7 @@ The ids in this example show the field shape. A real scan fills them from the ad
 
 ```json
 {
-  "ruleId": "vibgrate/vulnerability",
+  "ruleId": "GHSA-bbbb",
   "level": "error",
   "message": {
     "text": "lodash@4.17.20: GHSA-bbbb (CVE-2024-1111) (critical 9.1) — fix available (4.17.21)"
@@ -5570,7 +5570,7 @@ The ids in this example show the field shape. A real scan fills them from the ad
     }
   ],
   "partialFingerprints": {
-    "vg/finding-id/v1": "82efba63199c173114225d3195aa15aa"
+    "vg/finding-id/v1": "9b1ed2480dfad27ae52276a736248efe"
   },
   "properties": {
     "ecosystem": "npm",
@@ -5599,7 +5599,7 @@ Each vulnerability result's `level` follows the advisory severity, which the res
 | `low` | `note` |
 | `unknown` | `note` |
 
-`unknown` means the advisory data gave no usable severity, for example no severity label and no CVSS score. It gets `note`, the same as `low`, so an unscored advisory never outranks a scored one. Read `properties.severity` to tell the two apart. The `vibgrate/vulnerability` rule carries no `security-severity` property, so GitHub code scanning shows these alerts as Error, Warning, or Note from `level`.
+`unknown` means the advisory data gave no usable severity, for example no severity label and no CVSS score. It gets `note`, the same as `low`, so an unscored advisory never outranks a scored one. Read `properties.severity` to tell the two apart. Advisory rules carry no `security-severity` property, so GitHub code scanning shows these alerts as Error, Warning, or Note from `level`.
 
 Test reporters that ingest JUnit can take a companion file from the same scan. See [JUnit](#junit). The process exit code is unchanged either way; see [Exit Codes](#exit-codes).
 
@@ -6342,7 +6342,7 @@ That line means the feed was not reached. It does not mean the tree has no vulne
 
 ### Upload authentication
 
-`vg scan` uploads when you pass `--push`, or when a DSN is already available, unless you passed `--offline`. DSN resolution order:
+`vg scan` uploads only when you pass `--push`, or when the project config sets `push: true`. A saved login and `VIBGRATE_DSN` do not upload on their own. `--offline` never uploads. When an upload runs, the command prints the host it is sending to. DSN resolution order (used only once an upload was requested):
 
 1. `--dsn <dsn>`
 2. `VIBGRATE_DSN`

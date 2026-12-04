@@ -10,7 +10,8 @@ import { rethrowLockfileParseError } from '../utils/lockfile-parse.js';
 import { loadNpmLockIndex, type NpmLockIndex, type LockfileIo } from './npm-lockfile.js';
 import { Semaphore } from '../utils/semaphore.js';
 import { withTimeout } from '../utils/timeout.js';
-import { NpmCache, npmInstallTarget } from './npm-cache.js';
+import { NpmCache, npmInstallTarget, type NpmInstallTarget } from './npm-cache.js';
+import { parse as parseYaml } from 'yaml';
 import { classifyNpmVersionLag } from './npm-latest.js';
 import { buildDependencyLicense, normalizeLicenseSourcePath } from '../licenses/dependency-license.js';
 import { ageDaysBetween, daysToLibyears, aggregateLibyears } from '../scoring/libyear.js';
@@ -240,6 +241,112 @@ const KNOWN_FRAMEWORKS: Record<string, string> = {
   '@storybook/react': 'Storybook',
 };
 
+/**
+ * pnpm catalogs from the root `pnpm-workspace.yaml`, read once per scan.
+ * `defaultCatalog` answers `catalog:` and `catalog:default`. Named catalogs
+ * answer `catalog:<name>`.
+ */
+interface PnpmCatalogs {
+  defaultCatalog: ReadonlyMap<string, string>;
+  named: ReadonlyMap<string, ReadonlyMap<string, string>>;
+}
+
+const EMPTY_PNPM_CATALOGS: PnpmCatalogs = { defaultCatalog: new Map(), named: new Map() };
+
+/** Dependency name → range. Non-strings are ignored; values are trimmed. */
+function pnpmCatalogMap(value: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [name, spec] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof spec !== 'string') continue;
+    const trimmed = spec.trim();
+    if (!name || !trimmed) continue;
+    out.set(name, trimmed);
+  }
+  return out;
+}
+
+/**
+ * `catalog` is the default catalog. `catalogs.default` is the same catalog
+ * written the other way; when the top-level field is absent, that map is the
+ * default. Other `catalogs` keys are named catalogs (`catalog:legacy`).
+ */
+function pnpmCatalogsFromDoc(doc: unknown): PnpmCatalogs {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return EMPTY_PNPM_CATALOGS;
+  const root = doc as Record<string, unknown>;
+  const top = pnpmCatalogMap(root.catalog);
+  const named = new Map<string, ReadonlyMap<string, string>>();
+  let catalogsDefault = new Map<string, string>();
+  const catalogsRaw = root.catalogs;
+  if (catalogsRaw && typeof catalogsRaw === 'object' && !Array.isArray(catalogsRaw)) {
+    for (const [name, body] of Object.entries(catalogsRaw as Record<string, unknown>)) {
+      const map = pnpmCatalogMap(body);
+      if (name === 'default') catalogsDefault = map;
+      else if (map.size > 0) named.set(name, map);
+    }
+  }
+  return { defaultCatalog: top.size > 0 ? top : catalogsDefault, named };
+}
+
+async function loadPnpmCatalogs(rootDir: string, cache?: FileCache): Promise<PnpmCatalogs> {
+  const file = path.join(rootDir, 'pnpm-workspace.yaml');
+  try {
+    const exists = cache ? await cache.pathExists(file) : await pathExists(file);
+    if (!exists) return EMPTY_PNPM_CATALOGS;
+    const text = cache ? await cache.readTextFile(file) : await readTextFile(file);
+    return pnpmCatalogsFromDoc(parseYaml(text));
+  } catch {
+    return EMPTY_PNPM_CATALOGS;
+  }
+}
+
+/**
+ * Resolve a `catalog:` / `catalog:<name>` spec to the range written in the
+ * workspace catalog. `undefined` means the spec is not the catalog protocol.
+ * `null` means it is, and the catalog has no usable entry for `pkg` (missing
+ * catalog, missing key, or an entry that is itself `catalog:`).
+ * `catalog:` and `catalog:default` both use the default catalog.
+ */
+function resolvePnpmCatalogSpec(pkg: string, spec: string, catalogs: PnpmCatalogs): string | null | undefined {
+  const match = /^catalog:(.*)$/.exec(spec.trim());
+  if (!match) return undefined;
+  const catalogName = match[1].trim();
+  const map =
+    catalogName === '' || catalogName === 'default'
+      ? catalogs.defaultCatalog
+      : catalogs.named.get(catalogName);
+  if (!map) return null;
+  const range = map.get(pkg);
+  if (!range || range.startsWith('catalog:')) return null;
+  return range;
+}
+
+/**
+ * Spec the registry and the lockfile should see. Catalog protocol is replaced
+ * by the catalog range first, so `npm:` aliases inside a catalog still parse.
+ * `unresolved` keeps a catalog dependency on the report when it has no version.
+ */
+function installTargetForSpec(
+  pkg: string,
+  spec: string,
+  catalogs: PnpmCatalogs,
+):
+  | { kind: 'skip' }
+  | { kind: 'unresolved' }
+  | { kind: 'registry'; lockSpec: string; target: NpmInstallTarget } {
+  const catalogSpec = resolvePnpmCatalogSpec(pkg, spec, catalogs);
+  // Missing catalog entry: keep the row, with no version to score.
+  if (catalogSpec === null) return { kind: 'unresolved' };
+  const lockSpec = catalogSpec ?? spec;
+  const target = npmInstallTarget(pkg, lockSpec);
+  if (!target) {
+    // A catalog entry that is not a registry range (file:, git:, workspace:)
+    // still has to stay visible. Other non-registry specs are unchanged.
+    return catalogSpec != null ? { kind: 'unresolved' } : { kind: 'skip' };
+  }
+  return { kind: 'registry', lockSpec, target };
+}
+
 export async function scanNodeProjects(
   rootDir: string,
   npmCache: NpmCache,
@@ -316,6 +423,10 @@ export async function scanNodeProjects(
     return null;
   });
 
+  // One root catalog for the whole scan. `catalog:` is not a semver range, so
+  // resolving it here is what lets those dependencies be scored at all.
+  const pnpmCatalogs = await loadPnpmCatalogs(rootDir, cache);
+
   const STUCK_TIMEOUT_MS = projectScanTimeout ?? cache?.projectScanTimeout ?? 180_000;
   const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length || 4;
   const projectConcurrency = Math.max(2, Math.min(16, cores * 2));
@@ -337,8 +448,8 @@ export async function scanNodeProjects(
       for (const deps of depSections) {
         if (!deps) continue;
         for (const [pkg, spec] of Object.entries(deps)) {
-          const target = npmInstallTarget(pkg, spec);
-          if (target) allNpmPkgs.add(target.registryName);
+          const resolved = installTargetForSpec(pkg, spec, pnpmCatalogs);
+          if (resolved.kind === 'registry') allNpmPkgs.add(resolved.target.registryName);
         }
       }
     } catch {
@@ -356,7 +467,7 @@ export async function scanNodeProjects(
 
   const scannedProjects = await Promise.all(packageJsonFiles.map(async (pjPath) => projectSem.run(async () => {
     try {
-      const scanPromise = scanOnePackageJson(pjPath, rootDir, npmCache, cache, catalog, lockIndex);
+      const scanPromise = scanOnePackageJson(pjPath, rootDir, npmCache, cache, catalog, lockIndex, pnpmCatalogs);
       const result = await withTimeout(scanPromise, STUCK_TIMEOUT_MS);
       if (result.ok) {
         return result.value;
@@ -412,6 +523,32 @@ export async function scanNodeProjects(
     }
   }
 
+  // A directory that has a lockfile and no package.json is still a project:
+  // the lockfile is the install. Direct importer rows go on the project;
+  // every other resolved package is added later as a vulnerability target.
+  if (results.length === 0 && lockIndex && (lockIndex.directs().length > 0 || lockIndex.graph().nodes.size > 0)) {
+    const directs = lockIndex.directs();
+    results.push({
+      type: 'node',
+      path: '.',
+      name: directoryFallbackName(rootDir),
+      ...(detectedPackageManager ? { packageManager: detectedPackageManager } : {}),
+      frameworks: [],
+      dependencies: directs.map((row) => ({
+        package: row.name,
+        section: 'dependencies' as const,
+        currentSpec: row.version,
+        resolvedVersion: row.version,
+        latestStable: null,
+        latestSatisfying: null,
+        majorsBehind: null,
+        drift: 'unknown' as const,
+      })),
+      dependencyAgeBuckets: { current: 0, oneBehind: 0, twoPlusBehind: 0, unknown: directs.length },
+      dependencyCount: directs.length,
+    });
+  }
+
   return results;
 }
 
@@ -422,6 +559,7 @@ async function scanOnePackageJson(
   cache: FileCache | undefined,
   catalog: RuntimeCatalog,
   lockIndex: NpmLockIndex | null = null,
+  pnpmCatalogs: PnpmCatalogs = EMPTY_PNPM_CATALOGS,
 ): Promise<ProjectScan> {
   const pj = cache
     ? await cache.readJsonFile<PackageJson>(packageJsonPath)
@@ -466,20 +604,29 @@ async function scanOnePackageJson(
   // Collect all dep promises first for parallel resolution.
   // An `npm:` alias fetches the target package and satisfies the target range;
   // the row still uses the manifest key and the original spec text.
+  // A pnpm `catalog:` spec is replaced by its catalog range before that, and
+  // `currentSpec` stays the text written in package.json. A catalog spec with
+  // no entry stays on the report with an unknown version.
   const depEntries: {
     pkg: string;
     section: DepSection;
     spec: string;
+    lockSpec: string;
     registryName: string;
     range: string;
     registryPackage?: string;
   }[] = [];
+  const unresolvedCatalog: { pkg: string; section: DepSection; spec: string }[] = [];
   for (const s of sections) {
     if (!s.deps) continue;
     for (const [pkg, spec] of Object.entries(s.deps)) {
-      const target = npmInstallTarget(pkg, spec);
-      if (!target) continue;
-      depEntries.push({ pkg, section: s.name, spec, ...target });
+      const resolved = installTargetForSpec(pkg, spec, pnpmCatalogs);
+      if (resolved.kind === 'unresolved') {
+        unresolvedCatalog.push({ pkg, section: s.name, spec });
+        continue;
+      }
+      if (resolved.kind === 'skip') continue;
+      depEntries.push({ pkg, section: s.name, spec, lockSpec: resolved.lockSpec, ...resolved.target });
     }
   }
 
@@ -494,10 +641,11 @@ async function scanOnePackageJson(
 
   const resolved = await Promise.all(metaPromises);
 
-  for (const { pkg, section, spec, meta, range: declaredRange, registryPackage, registryName } of resolved) {
+  for (const { pkg, section, spec, meta, range: declaredRange, registryPackage, registryName, lockSpec } of resolved) {
     // Latest stable release that still satisfies the declared range — the best
     // version an install could bring in without editing the manifest. Aliases
-    // satisfy the target range (`^4.2.0`), not the raw `npm:` text.
+    // satisfy the target range (`^4.2.0`), not the raw `npm:` text. Catalog
+    // specs satisfy the range from pnpm-workspace.yaml, not `catalog:`.
     const latestSatisfying = meta.stableVersions.length > 0
       ? semver.maxSatisfying(meta.stableVersions, declaredRange) ?? null
       : null;
@@ -509,8 +657,9 @@ async function scanOnePackageJson(
     // keeps the lock (satisfaction is undecidable, and the lock is still the
     // installed truth).
     // Lockfiles key an alias by the manifest name (`node_modules/<alias>`,
-    // `alias@npm:target@range`), so resolve with that name and the original spec.
-    const lockedVersion = lockIndex?.resolve(pkg, spec) ?? null;
+    // `alias@npm:target@range`), so resolve with that name and the spec the
+    // installer used. For a catalog dependency that spec is the resolved range.
+    const lockedVersion = lockIndex?.resolve(pkg, lockSpec) ?? null;
     const range = semver.validRange(declaredRange);
     const lockUsable =
       !!lockedVersion &&
@@ -568,6 +717,21 @@ async function scanOnePackageJson(
         majorsBehind,
       });
     }
+  }
+
+  // Catalog protocol with no resolvable range: keep the dependency visible.
+  for (const entry of unresolvedCatalog) {
+    dependencies.push({
+      package: entry.pkg,
+      section: entry.section,
+      currentSpec: entry.spec,
+      resolvedVersion: null,
+      latestStable: null,
+      majorsBehind: null,
+      drift: 'unknown',
+      license: buildDependencyLicense(null, 'none', manifestPath),
+    });
+    buckets.unknown++;
   }
 
   // Record workspace: protocol dependencies (not resolved via npm registry,

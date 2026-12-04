@@ -27,7 +27,11 @@ The reference implementation of these defaults is
    an edit that was reverted drops out. The engine sends it only when files
    changed, so a Q&A turn has no card.
 3. **Collapse `thinking` and `progress` by default.** Show a one-line
-   "Thinking…" / "Plan (3/5)" affordance that expands.
+   "Thinking…" / "Plan (3/5)" affordance that expands. Consecutive `thinking`
+   frames (including those interleaved with usage / step / activity) are one
+   pause: update the line in place by `group`, and close it on `final: true`
+   (or on the next tool / prose event). The summary may read "Thought for Ns"
+   when the pause ends. Do not auto-expand the trace unless the user asked.
 4. **Hide `notice`, `metrics`, `session-graph`, `capsule`, `capsule-delta`,
    `step`, `usage`, `checkpoint`, `compact` and `change` unless a debug toggle is
    on.** `checkpoint` still powers the Undo affordance on the Changes card. It

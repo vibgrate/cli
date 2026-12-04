@@ -1186,7 +1186,9 @@ describe('reasoning traces (protocol v5)', () => {
     });
     expect(result.stopped).toBe('finished');
     const thinking = events.filter((e): e is Extract<AgentEvent, { type: 'thinking' }> => e.type === 'thinking');
-    expect(thinking.map((e) => e.text)).toEqual(['weighing the options']);
+    expect(thinking.filter((e) => e.text).map((e) => e.text)).toEqual(['weighing the options']);
+    expect(thinking.every((e) => e.group === 1)).toBe(true);
+    expect(thinking.some((e) => e.final === true)).toBe(true);
     // The trace must not leak into the visible answer stream.
     const said = events.filter((e) => e.type === 'assistant' || e.type === 'token');
     expect(said.some((e) => JSON.stringify(e).includes('weighing'))).toBe(false);
@@ -1208,7 +1210,9 @@ describe('reasoning traces (protocol v5)', () => {
       onEvent: (e) => events.push(e),
       noAudit: true,
     });
-    expect(events.filter((e) => e.type === 'thinking')).toHaveLength(1);
+    const thinking = events.filter((e): e is Extract<AgentEvent, { type: 'thinking' }> => e.type === 'thinking');
+    expect(thinking.filter((e) => e.text).map((e) => e.text)).toEqual(['one shot of thought']);
+    expect(thinking.some((e) => e.final === true)).toBe(true);
   });
 
   it('forwards the reasoning budget to the provider', async () => {

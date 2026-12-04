@@ -46,8 +46,8 @@ import type { ImageAttachment, ReasoningEffort } from './types.js';
  *       every session) and supports rename/delete/fork/rewind out-of-band;
  *       `session-start` reports `worktree` when the run is rooted in one.
  *  - 5: reasoning models are visible — a `thinking` event streams the model's
- *       reasoning channel separately from its answer, and `submit` carries an
- *       optional `reasoningEffort`. The `usage` event reports
+ *       reasoning channel separately from its answer (`text` is a delta), and
+ *       `submit` carries an optional `reasoningEffort`. The `usage` event reports
  *       `cachedPromptTokens` when the provider says how much of the prompt it
  *       served from cache, so a host can price a turn instead of guessing.
  *       `submit` also carries `attachments` metadata, so a restored chat can
@@ -60,6 +60,8 @@ import type { ImageAttachment, ReasoningEffort } from './types.js';
  *       `totalAdded`, `totalRemoved`) carries the end-of-turn Changes card with
  *       net per-file stats. The final `metrics` event adds `steps`,
  *       `stopReason`, `wallMs`, `toolCalls`, `changes` and `activityGroups`.
+ *       Thinking pauses carry optional `group`, `final`, and `fullText` on the
+ *       existing `thinking` event (still additive: `text` remains the delta).
  *       Additive: raw tool-call / tool-result / change events still flow, so a
  *       v5 host keeps working unchanged. `session-start.provider` is
  *       `grok-build` (or `acp`) when turns are driven by an external ACP agent

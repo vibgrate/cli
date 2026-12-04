@@ -240,7 +240,7 @@ describe('vg scan --vulns JSON alias groups', () => {
     expect(sarif).toBeTruthy();
     const results = (sarif!.runs as Array<{ results: Array<{ ruleId: string; properties?: { advisoryId?: string } }> }>)[0]!
       .results;
-    const ids = results.filter((result) => result.ruleId === 'vibgrate/vulnerability').map((result) => result.properties?.advisoryId);
+    const ids = results.filter((result) => result.ruleId !== 'vibgrate/runtime-lag' && result.properties?.advisoryId).map((result) => result.properties?.advisoryId);
     expect(ids).toEqual(['GHSA-pad', 'GHSA-aaa', 'GHSA-bbb', 'GHSA-lone', 'OSV-1']);
   });
 });

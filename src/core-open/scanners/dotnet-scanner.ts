@@ -280,7 +280,7 @@ function parseTfmMajor(tfm: string): number | null {
 
 /**
  * `.sqlproj` (SQL Server Database Projects — SSDT) are recognized alongside
- * `.csproj`/`.vbproj` so they are discovered and classified as a project
+ * `.csproj`/`.fsproj`/`.vbproj` so they are discovered and classified as a project
  * (name, path) like any other .NET-tooling project, giving them at least
  * baseline visibility even though they rarely declare NuGet
  * `<PackageReference>`s the way app projects do (dependency drift naturally
@@ -290,11 +290,11 @@ function parseTfmMajor(tfm: string): number | null {
  * directory tree and parses them structurally.
  */
 function isDotnetProjectFile(name: string): boolean {
-  return name.endsWith('.csproj') || name.endsWith('.vbproj') || name.endsWith('.sqlproj');
+  return name.endsWith('.csproj') || name.endsWith('.fsproj') || name.endsWith('.vbproj') || name.endsWith('.sqlproj');
 }
 
 function stripDotnetProjectExtension(filePath: string): string {
-  return path.basename(filePath).replace(/\.(cs|vb|sql)proj$/i, '');
+  return path.basename(filePath).replace(/\.(cs|fs|vb|sql)proj$/i, '');
 }
 
 /**
@@ -698,7 +698,7 @@ export async function scanDotnetProjects(rootDir: string, nugetCache?: NuGetCach
     ? await cache.findSolutionFiles(rootDir)
     : await findSolutionFiles(rootDir);
 
-  // If we found .sln files, parse them to find associated .csproj/.vbproj files
+  // If we found .sln files, parse them to find associated .csproj/.fsproj/.vbproj files
   const slnProjectPaths = new Set<string>();
   for (const slnPath of slnFiles) {
     try {
@@ -706,8 +706,8 @@ export async function scanDotnetProjects(rootDir: string, nugetCache?: NuGetCach
         ? await cache.readTextFile(slnPath)
         : await readTextFile(slnPath);
       const slnDir = path.dirname(slnPath);
-      // Parse .sln for project entries: Project("...") = "Name", "Path.csproj|vbproj|sqlproj", ...
-      const projectRegex = /Project\("[^"]*"\)\s*=\s*"[^"]*",\s*"([^"]+\.(?:cs|vb|sql)proj)"/g;
+      // Parse .sln for project entries: Project("...") = "Name", "Path.csproj|fsproj|vbproj|sqlproj", ...
+      const projectRegex = /Project\("[^"]*"\)\s*=\s*"[^"]*",\s*"([^"]+\.(?:cs|fs|vb|sql)proj)"/g;
       let match;
       while ((match = projectRegex.exec(slnContent)) !== null) {
         if (match[1]) {
