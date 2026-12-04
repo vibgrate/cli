@@ -36,6 +36,11 @@ export interface NpmLockIndex {
   /** Installed version for a direct dependency by name (disambiguated by the declared spec when possible). */
   resolve(name: string, spec?: string): string | null;
   /**
+   * Direct dependencies named by the lockfile's importer / top-level install.
+   * Empty when the file only lists resolved packages (no importer block).
+   */
+  directs(): LockedPackage[];
+  /**
    * Every package the lockfile resolves, with its resolved dependency edges — the transitive tree,
    * not just the direct dependencies. Built lazily on first call (a plain scan never needs it) and
    * memoised.
@@ -241,13 +246,9 @@ async function loadPackageLockFile(lockPath: string, io: LockfileIo): Promise<Np
     throw new LockfileParseError(lockPath, 'JSON');
   }
   const map = parsePackageLock(json, lockPath);
-  if (!map.size) return null;
-  return {
-    source: 'package-lock',
-    size: map.size,
-    resolve: (name) => map.get(name) ?? null,
-    graph: memoGraph(() => parsePackageLockGraph(json)),
-  };
+  const graph = memoGraph(() => parsePackageLockGraph(json));
+  if (!map.size && !graph().nodes.size) return null;
+  return lockIndex('package-lock', map, graph);
 }
 
 /**
@@ -277,8 +278,11 @@ export async function loadNpmLockIndex(dir: string, io: LockfileIo): Promise<Npm
       throw new LockfileParseError(pnpmPath, 'YAML');
     }
     const map = parsePnpmLock(doc, pnpmPath);
-    if (map.size) {
-      return { source: 'pnpm', size: map.size, resolve: (name) => map.get(name) ?? null, graph: memoGraph(() => parsePnpmLockGraph(doc)) };
+    const graph = memoGraph(() => parsePnpmLockGraph(doc));
+    // An importer with no versions can still list the whole tree under snapshots.
+    // That tree is what a lockfile-only directory has to scan.
+    if (map.size || graph().nodes.size) {
+      return lockIndex('pnpm', map, graph);
     }
   }
   // package-lock next: structured JSON and unambiguous. A present file is preferred
@@ -302,12 +306,11 @@ export async function loadNpmLockIndex(dir: string, io: LockfileIo): Promise<Npm
       throw new LockfileParseError(yarnPath, 'yarn.lock');
     }
     const { bySpec, byName } = parsed;
-    if (byName.size) {
+    const graph = memoGraph(() => parseYarnLockGraph(text));
+    if (byName.size || graph().nodes.size) {
       return {
-        source: 'yarn',
-        size: byName.size,
-        resolve: (name, spec) => (spec ? bySpec.get(`${name}@${spec}`) : undefined) ?? byName.get(name) ?? null,
-        graph: memoGraph(() => parseYarnLockGraph(text)),
+        ...lockIndex('yarn', byName, graph),
+        resolve: (name: string, spec?: string) => (spec ? bySpec.get(`${name}@${spec}`) : undefined) ?? byName.get(name) ?? null,
       };
     }
   }
@@ -320,6 +323,20 @@ export async function loadNpmLockIndex(dir: string, io: LockfileIo): Promise<Npm
 function memoGraph(build: () => LockGraph): () => LockGraph {
   let cached: LockGraph | undefined;
   return () => (cached ??= build());
+}
+
+function lockIndex(source: NpmLockSource, map: Map<string, string>, graph: () => LockGraph): NpmLockIndex {
+  const directs = [...map.entries()]
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0)
+    .map(([name, version]) => ({ name, version }))
+    .sort((a, b) => compareCodeUnits(a.name, b.name) || compareCodeUnits(a.version, b.version));
+  return {
+    source,
+    size: map.size || graph().nodes.size,
+    resolve: (name) => map.get(name) ?? null,
+    directs: () => directs,
+    graph,
+  };
 }
 
 /** A registry version always starts with a digit; this skips `link:`, `file:`, `workspace:` and URL specs. */

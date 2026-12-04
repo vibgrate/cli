@@ -227,6 +227,15 @@ function parsePom(xml: string, filePath: string): PomData {
     parentVersion: parent?.version,
   });
 
+  // Properties above are the declared runtime. When none of them is set, the
+  // version often lives on maven-compiler-plugin instead. Seed first so a
+  // ${...} reference in that configuration can resolve, including project
+  // coordinates. An explicit property still wins because this runs only when
+  // javaVersion is still unset.
+  if (!javaVersion) {
+    javaVersion = javaVersionFromCompilerPlugin(project, properties);
+  }
+
   // Extract dependencies. Top-level blocks are stored first. The scan
   // keeps the first versioned coordinate, so a later profile entry does not
   // replace a top-level row.
@@ -324,6 +333,49 @@ function markProfileOnlyDependency(dep: PomDependency): PomDependency {
 
 function resolveProperty(value: string, properties: Record<string, string>): string {
   return resolveMavenProperty(value, properties);
+}
+
+const COMPILER_PLUGIN_VERSION_KEYS = ['release', 'source', 'target'] as const;
+
+/**
+ * Java version from `maven-compiler-plugin` when no POM property set one.
+ * `<build><plugins>` is checked before `<pluginManagement>` (one plugin or an
+ * array). Within a plugin, `<release>` wins over `<source>`, then `<target>`.
+ * The value is passed through `resolveProperty`, so `${jdk.version}` works.
+ * An unresolved reference is skipped so a later concrete key can still apply.
+ */
+function javaVersionFromCompilerPlugin(
+  project: {
+    build?: {
+      plugins?: { plugin?: unknown };
+      pluginManagement?: { plugins?: { plugin?: unknown } };
+    };
+  },
+  properties: Record<string, string>,
+): string | undefined {
+  const pluginLists = [
+    project.build?.plugins?.plugin,
+    project.build?.pluginManagement?.plugins?.plugin,
+  ];
+  for (const pluginList of pluginLists) {
+    for (const plugin of xmlList<Record<string, unknown>>(
+      pluginList as Record<string, unknown> | Record<string, unknown>[] | undefined,
+    )) {
+      if (!plugin || typeof plugin !== 'object') continue;
+      if (String(plugin.artifactId ?? '').trim() !== 'maven-compiler-plugin') continue;
+      const configuration = plugin.configuration;
+      if (!configuration || typeof configuration !== 'object') continue;
+      const config = configuration as Record<string, unknown>;
+      for (const key of COMPILER_PLUGIN_VERSION_KEYS) {
+        const raw = config[key];
+        if (typeof raw !== 'string' && typeof raw !== 'number') continue;
+        const resolved = resolveProperty(String(raw), properties).trim();
+        if (!resolved || resolved.includes('${')) continue;
+        return resolved;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** A coordinate is recorded only when group, artifact, and version are all concrete. */
@@ -543,6 +595,62 @@ function pushGradleCoord(
   });
 }
 
+/**
+ * Map notation in either DSL, with or without parentheses, keys in any order.
+ *
+ * Groovy: `implementation group: 'g', name: 'a', version: '1'`
+ *         `testImplementation(group: "g", name: "a", version: "1")`
+ * Kotlin: `implementation(group = "g", name = "a", version = "1")`
+ *
+ * A missing `version` key is the same coordinate as a string with no version
+ * (`implementation 'g:a'`). The built notation goes through `pushGradleCoord`
+ * so the configuration name, section rules, and de-duplication stay shared
+ * with string notation. Quoted values only — an unquoted token such as
+ * `transitive: false` is skipped so a later version key is still read.
+ */
+function pushGradleMapDeps(
+  events: GradleDepEvent[],
+  content: string,
+  variables: ReadonlyMap<string, string>,
+): void {
+  const startRe = new RegExp(
+    `\\b(?:${GRADLE_CONFIG_NAMES})\\s*\\(?\\s*(?=(?:group|name|version)\\s*[:=])`,
+    'g',
+  );
+  const pairRe = /([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(?:(['"])([^'"]*)\2|([^,\s)]+))/y;
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(content)) !== null) {
+    const fields = new Map<string, string>();
+    let cursor = match.index + match[0].length;
+    let expectComma = false;
+    while (cursor <= content.length) {
+      const separator = expectComma ? /\s*,\s*/y : /\s*/y;
+      separator.lastIndex = cursor;
+      const gap = separator.exec(content);
+      if (!gap) break;
+      if (expectComma && !gap[0].includes(',')) break;
+      const at = cursor + gap[0].length;
+      pairRe.lastIndex = at;
+      const pair = pairRe.exec(content);
+      if (!pair) break;
+      const key = pair[1]!;
+      if (pair[2] && (key === 'group' || key === 'name' || key === 'version')) {
+        fields.set(key, pair[3] ?? '');
+      }
+      cursor = pairRe.lastIndex;
+      expectComma = true;
+    }
+    const groupId = fields.get('group');
+    const artifactId = fields.get('name');
+    if (groupId && artifactId) {
+      const version = fields.get('version');
+      const notation = version ? `${groupId}:${artifactId}:${version}` : `${groupId}:${artifactId}`;
+      pushGradleCoord(events, match.index, notation, bareGradleConfiguration(match[0]), variables);
+    }
+    startRe.lastIndex = Math.max(cursor, match.index + match[0].length);
+  }
+}
+
 export function parseGradleBuild(
   content: string,
   filePath: string,
@@ -590,6 +698,8 @@ export function parseGradleBuild(
   while ((match = platformRegex.exec(content)) !== null) {
     pushGradleCoord(events, match.index, match[1]!, 'platform', variables);
   }
+
+  pushGradleMapDeps(events, content, variables);
 
   if (catalog) {
     for (const use of gradleCatalogUses(content, catalog, GRADLE_CONFIG_NAMES)) {

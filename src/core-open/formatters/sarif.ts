@@ -166,8 +166,21 @@ function securityRun(security: SecuritySection, artifact: ScanArtifact): object 
   };
 }
 
+/**
+ * GitHub code scanning counts alerts by `ruleId`. A single
+ * `vibgrate/vulnerability` id collapses every advisory into one rule, so the
+ * SARIF result uses the advisory id (GHSA or CVE) when the finding has one.
+ */
+function sarifRuleId(finding: Finding): string {
+  if (finding.ruleId === 'vibgrate/vulnerability') {
+    const advisoryId = finding.details?.advisoryId;
+    if (typeof advisoryId === 'string' && advisoryId.length > 0) return advisoryId;
+  }
+  return finding.ruleId;
+}
+
 function buildRules(findings: Finding[]) {
-  const ruleIds = [...new Set(findings.map((f) => f.ruleId))];
+  const ruleIds = [...new Set(findings.map((f) => sarifRuleId(f)))];
   return ruleIds.map((id) => {
     const descriptions: Record<string, { id: string; shortDescription: { text: string }; helpUri: string }> = {
       'vibgrate/runtime-eol': {
@@ -208,8 +221,8 @@ function buildRules(findings: Finding[]) {
     };
     return descriptions[id] ?? {
       id,
-      shortDescription: { text: id },
-      helpUri: 'https://vibgrate.com',
+      shortDescription: { text: id.startsWith('GHSA-') || id.startsWith('CVE-') ? `Known vulnerability ${id}` : id },
+      helpUri: id.startsWith('GHSA-') ? `https://github.com/advisories/${id}` : 'https://vibgrate.com',
     };
   });
 }
@@ -289,8 +302,10 @@ function driftResultFingerprint(finding: Finding): string {
 }
 
 function toSarifResult(finding: Finding, suppression?: BaselineSuppression) {
+  const ruleId = sarifRuleId(finding);
+  const fingerprinted = ruleId === finding.ruleId ? finding : { ...finding, ruleId };
   return {
-    ruleId: finding.ruleId,
+    ruleId,
     level: finding.level === 'error' ? 'error' : finding.level === 'warning' ? 'warning' : 'note',
     message: { text: finding.message },
     locations: [
@@ -306,7 +321,7 @@ function toSarifResult(finding: Finding, suppression?: BaselineSuppression) {
     // (`vg/finding-id/v1` already meant that). Every other result gets an id
     // from the finding itself, not from order or the artifact clock.
     partialFingerprints: {
-      [FINDING_FINGERPRINT_KEY]: suppression ? suppression.id : driftResultFingerprint(finding),
+      [FINDING_FINGERPRINT_KEY]: suppression ? suppression.id : driftResultFingerprint(fingerprinted),
     },
     // Surface structured finding detail (e.g. advisory id, CVSS, fixed version)
     // to consumers like GitHub code scanning without bloating the message text.

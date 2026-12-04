@@ -15,7 +15,6 @@ import type { VgGraph } from '../schema.js';
 import { writeArtifacts } from '../engine/artifacts.js';
 import { readHaileSidecar, seedArchitecturePolicy, type SeedArchitecturePolicyResult } from '../engine/haile/index.js';
 import { writeSnapshot } from '../engine/freshness.js';
-import { refreshInstalledInstructions, SMALL_REPO_FILES } from '../install/registry.js';
 import { writeAreaSkills } from '../install/area-skills.js';
 import { serializeGraph } from '../engine/serialize.js';
 import { renderReport } from '../engine/report.js';
@@ -259,7 +258,7 @@ export async function runBuild(
       if (a.status !== 'attached') return { outcome: 'skip' as const, detail: `${a.reason} — the map stays on disk only` };
       const started = a.started ? 'started vgd' : 'attached to vgd';
       if (a.published?.status === 'published') {
-        return { outcome: 'ok' as const, detail: `${started} · map published ${a.published.gitRef} · ${a.published.nodeCount} nodes · semantic index warming in vgd` };
+        return { outcome: 'ok' as const, detail: `${started} · map loaded in the local daemon (${a.published.gitRef}, ${a.published.nodeCount} nodes) · semantic index warming` };
       }
       if (a.published?.status === 'failed') {
         return { outcome: 'warn' as const, detail: `${started} · map not published (${a.published.error})` };
@@ -271,13 +270,9 @@ export async function runBuild(
   if (opts.export) writeExport(result.graph, opts.export);
 
   if (!global.graph) {
-    const fileCount = result.graph.nodes.filter((n) => n.kind === 'file').length;
-    const refreshed = refreshInstalledInstructions(root, fileCount > 0 && fileCount < SMALL_REPO_FILES);
-    if (interactive) {
-      for (const r of refreshed) {
-        info(c.dim(`vg · refreshed assistant instructions ${r.file} (v${r.from} → v${r.to})`));
-      }
-    }
+    // Instruction files are not part of the map. Refreshing them is
+    // `vg install --refresh`, so a build (and a scan, which builds the map)
+    // stays read-only on the tree it was pointed at.
     const areaChanges = writeAreaSkills(root, result.graph);
     if (interactive && (areaChanges.written.length || areaChanges.removed.length)) {
       const parts = [

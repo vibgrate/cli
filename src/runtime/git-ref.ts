@@ -44,6 +44,14 @@ export function detectGitRef(root: string, run?: GitRunner): GitRefInfo {
   if (useCache) {
     const hit = refCache.get(key);
     if (hit && hit.head === head) return hit.info;
+    // Prefer the HEAD file. `git rev-parse` fails in some sandboxes
+    // (safe.directory, no git) and used to report a different ref than the
+    // scan's own VCS line, which reads this same file.
+    const fromFile = gitRefFromHead(head);
+    if (fromFile) {
+      refCache.set(key, { info: fromFile, head });
+      return fromFile;
+    }
   }
   let info: GitRefInfo;
   try {
@@ -68,6 +76,16 @@ export function detectGitRef(root: string, run?: GitRunner): GitRefInfo {
   }
   if (useCache) refCache.set(key, { info, head });
   return info;
+}
+
+/** Branch name or detached SHA from a `.git/HEAD` body. Null when the file is absent or not a branch/sha. */
+function gitRefFromHead(head: string): GitRefInfo | null {
+  const text = head.trim();
+  if (!text) return null;
+  const symbolic = /^ref:\s+refs\/heads\/(\S+)$/.exec(text);
+  if (symbolic?.[1]) return { ref: symbolic[1], kind: 'branch' };
+  if (/^[0-9a-f]{40}$/i.test(text)) return { ref: text.toLowerCase(), kind: 'detached' };
+  return null;
 }
 
 /** Tests / callers that want a guaranteed re-probe: drop the cached ref for one root or all. */

@@ -183,8 +183,14 @@ export async function runAdvancedAnalysis(ctx: CoreScanContext): Promise<void> {
     scannerTasks.push(
       scanSecurityPosture(rootDir, fileCache).then((result) => {
         extended.securityPosture = result;
+        const envPresent = result.envFilePresent === true || result.envFilesTracked;
+        const envMark = !envPresent
+          ? ''
+          : result.envFilesTracked || !result.gitignoreCoversEnv
+            ? ' · .env ✖'
+            : ' · .env ✔';
         const secDetail = result.lockfilePresent
-          ? `lockfile ✔${result.gitignoreCoversEnv ? ' · .env ✔' : ' · .env ✖'}`
+          ? `lockfile ✔${envMark}`
           : 'no lockfile';
         progress.completeStep('security', secDetail);
       }),

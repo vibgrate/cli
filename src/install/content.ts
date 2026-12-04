@@ -12,10 +12,9 @@ export const NUDGE_END = '<!-- vg:end -->';
 /**
  * Version of the generated instruction content (skill + nudge). Bump on ANY
  * wording/structure change to those templates: files written by `vg install`
- * carry this number in an HTML-comment marker, and `vg` builds auto-refresh
+ * carry this number in an HTML-comment marker. `vg install --refresh` rewrites
  * installed copies whose marker is older (see registry.ts
- * refreshInstalledInstructions) — so evolved instructions reach existing
- * repos the first time a new CLI version builds there.
+ * refreshInstalledInstructions). A scan or a build does not rewrite them.
  *
  * History: v1 = the unversioned originals (detected by their headings);
  * v2 = versioned markers + the strong MCP-first recommendation;

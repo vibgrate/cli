@@ -590,6 +590,8 @@ export interface SecurityPostureResult {
   lockfilePresent: boolean;
   multipleLockfileTypes: boolean;
   gitignoreCoversEnv: boolean;
+  /** True when a root env file exists. A gitignore pattern alone is not an env file. */
+  envFilePresent?: boolean;
   gitignoreCoversNodeModules: boolean;
   envFilesTracked: boolean;
   lockfileTypes: string[];

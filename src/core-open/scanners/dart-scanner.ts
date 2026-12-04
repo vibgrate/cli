@@ -93,20 +93,47 @@ interface DartDependency {
   name: string;
   version: string;
   isDev: boolean;
+  /** True when the row was read from `dependency_overrides`. */
+  override?: boolean;
 }
 
 /**
  * A production declaration wins over a development declaration of the same
- * name, whichever section is listed first. The winning declaration supplies
- * the version. SDK entries are not rows in either section.
+ * name, whichever section is listed first. That declaration supplies the
+ * version, unless `dependency_overrides` names the package: the override
+ * spec replaces it and the production or development flag stays with the
+ * declaration. A package that appears only as an override is a production
+ * row. SDK entries are not rows in any section.
  */
 function dedupeDartDeps(deps: DartDependency[]): DartDependency[] {
-  const byName = new Map<string, DartDependency>();
+  const declared = new Map<string, DartDependency>();
+  const overrideSpec = new Map<string, string>();
+  const overrideOnly: string[] = [];
+
   for (const dep of deps) {
-    const kept = byName.get(dep.name);
-    if (!kept || (kept.isDev && !dep.isDev)) byName.set(dep.name, dep);
+    if (dep.override) {
+      if (!overrideSpec.has(dep.name) && !declared.has(dep.name)) overrideOnly.push(dep.name);
+      overrideSpec.set(dep.name, dep.version);
+      continue;
+    }
+    const kept = declared.get(dep.name);
+    if (!kept || (kept.isDev && !dep.isDev)) {
+      declared.set(dep.name, { name: dep.name, version: dep.version, isDev: dep.isDev });
+    }
   }
-  return [...byName.values()];
+
+  const merged: DartDependency[] = [];
+  for (const dep of declared.values()) {
+    const version = overrideSpec.get(dep.name);
+    merged.push(version === undefined ? dep : { name: dep.name, version, isDev: dep.isDev });
+  }
+  for (const name of overrideOnly) {
+    if (declared.has(name)) continue;
+    const version = overrideSpec.get(name);
+    if (version === undefined) continue;
+    merged.push({ name, version, isDev: false });
+  }
+  return merged;
 }
 
 /** Leading indent. A tab counts as two spaces so space- and tab-indented pubspecs compare. */
@@ -142,6 +169,7 @@ interface OpenPubDep {
   name: string;
   indent: number;
   isDev: boolean;
+  override: boolean;
   version?: string;
   path?: string;
   gitUrl?: string;
@@ -163,7 +191,12 @@ function takeOpenDep(deps: DartDependency[], open: OpenPubDep | null): void {
   if (!open) return;
   const version = pubDepSpec(open);
   if (!version) return;
-  deps.push({ name: open.name, version, isDev: open.isDev });
+  deps.push({
+    name: open.name,
+    version,
+    isDev: open.isDev,
+    ...(open.override ? { override: true } : {}),
+  });
 }
 
 function flowField(body: string, key: string): string | undefined {
@@ -192,13 +225,21 @@ function flowField(body: string, key: string): string | undefined {
  *     flutter_test:
  *       sdk: flutter
  *     mockito: ^5.4.0
+ *   dependency_overrides:
+ *     http: 1.2.1
  *
- * `dependencies` and `dev_dependencies` are both kept. An SDK entry
- * (`flutter: { sdk: flutter }`, a nested `sdk: flutter`, or `sdk: flutter`
- * on the same line) is skipped in either section. A key with no value at
- * the dependency indent opens one package; deeper keys belong to it and
- * are never emitted as packages. A name listed in both sections is stored
- * once, as a production dependency.
+ * `dependencies` and `dev_dependencies` are both kept. `dependency_overrides`
+ * is read in the same forms (one-line version, `{ version: ... }` maps, and
+ * `path:` / `git:` entries). An override replaces the spec of a package
+ * declared in either section and keeps that declaration's production or
+ * development flag, whether the override section is listed before or after
+ * the declaration. A package that appears only in `dependency_overrides` is
+ * reported as a production dependency. An SDK entry (`flutter: { sdk: flutter }`,
+ * a nested `sdk: flutter`, or `sdk: flutter` on the same line) is skipped in
+ * every section, including overrides. A key with no value at the dependency
+ * indent opens one package; deeper keys belong to it and are never emitted
+ * as packages. A name listed in both `dependencies` and `dev_dependencies`
+ * is stored once, as a production dependency.
  */
 function parsePubspecYaml(content: string): {
   dartVersion?: string;
@@ -206,7 +247,7 @@ function parsePubspecYaml(content: string): {
 } {
   const deps: DartDependency[] = [];
   let dartVersion: string | undefined;
-  let currentSection: 'dependencies' | 'dev_dependencies' | null = null;
+  let currentSection: 'dependencies' | 'dev_dependencies' | 'dependency_overrides' | null = null;
   let childIndent: number | null = null;
   let open: OpenPubDep | null = null;
 
@@ -215,7 +256,7 @@ function parsePubspecYaml(content: string): {
     open = null;
   };
 
-  const enterSection = (section: 'dependencies' | 'dev_dependencies') => {
+  const enterSection = (section: 'dependencies' | 'dev_dependencies' | 'dependency_overrides') => {
     flush();
     currentSection = section;
     childIndent = null;
@@ -246,6 +287,10 @@ function parsePubspecYaml(content: string): {
       enterSection('dev_dependencies');
       continue;
     }
+    if (trimmed === 'dependency_overrides:') {
+      enterSection('dependency_overrides');
+      continue;
+    }
     // Only an unindented key ends the current section — testing the trimmed
     // line here would match every indented dependency line and reset the
     // section before the dependency is captured.
@@ -273,6 +318,13 @@ function parsePubspecYaml(content: string): {
     if (indent === childIndent) {
       flush();
       const isDev = currentSection === 'dev_dependencies';
+      const isOverride = currentSection === 'dependency_overrides';
+      const row = (name: string, version: string): DartDependency => ({
+        name,
+        version,
+        isDev,
+        ...(isOverride ? { override: true } : {}),
+      });
       // One-line: provider: ^6.1.0. The value token is kept exactly,
       // including quotes, so existing manifests do not change spec text.
       const simpleMatch = trimmed.match(/^([\w_]+):\s*([^\s{]+)/);
@@ -280,7 +332,7 @@ function parsePubspecYaml(content: string): {
         const name = simpleMatch[1]!;
         const version = simpleMatch[2]!;
         if (version === 'sdk:' || trimmed.includes('sdk: flutter')) continue;
-        deps.push({ name, version, isDev });
+        deps.push(row(name, version));
         continue;
       }
 
@@ -297,12 +349,12 @@ function parsePubspecYaml(content: string): {
         if (version) spec = version;
         else if (pathSpec) spec = `path:${pathSpec}`;
         else if (gitUrl) spec = `git:${gitUrl}`;
-        if (spec) deps.push({ name, version: spec, isDev });
+        if (spec) deps.push(row(name, spec));
         continue;
       }
 
       // Bare key: the following deeper lines belong to this package.
-      open = { name, indent, isDev, skip: false };
+      open = { name, indent, isDev, override: isOverride, skip: false };
       continue;
     }
 
