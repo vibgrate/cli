@@ -37,10 +37,13 @@ function offlineCache(): GoCache {
   return new GoCache(new Semaphore(1), undefined, true);
 }
 
-async function scan(goMod: string): Promise<ProjectScan> {
+async function scan(goMod: string, extraFiles: Record<string, string> = {}): Promise<ProjectScan> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-go-toolchain-'));
   roots.push(root);
   fs.writeFileSync(path.join(root, 'go.mod'), goMod);
+  for (const [name, content] of Object.entries(extraFiles)) {
+    fs.writeFileSync(path.join(root, name), content);
+  }
   const [project] = await scanGoProjects(root, offlineCache(), undefined, undefined, catalog);
   if (!project) throw new Error('expected a Go project');
   return project;
@@ -174,5 +177,68 @@ toolchain go1.23.4
       runtimeEol: false,
       runtimeEolDate: '2999-02-01',
     });
+  });
+
+  it('reads GOTOOLCHAIN from go.env when go.mod has no toolchain line', async () => {
+    const project = await scan(
+      `module example.com/app
+
+go 1.21
+`,
+      { 'go.env': 'GOTOOLCHAIN=go1.23.4\n' },
+    );
+    expect(runtimeFacts(project)).toEqual({
+      runtime: '1.23',
+      runtimeLatest: '1.24',
+      runtimeMajorsBehind: 1,
+      runtimeEol: false,
+      runtimeEolDate: '2999-02-01',
+    });
+  });
+
+  it('prefers go.mod toolchain over go.env GOTOOLCHAIN', async () => {
+    const project = await scan(
+      `module example.com/app
+
+go 1.21
+
+toolchain go1.22.0
+`,
+      { 'go.env': 'GOTOOLCHAIN=go1.23.4\n' },
+    );
+    expect(runtimeFacts(project).runtime).toBe('1.22');
+  });
+
+  it.each(['auto', 'local', 'default', ''])(
+    'ignores GOTOOLCHAIN=%j in go.env',
+    async (value) => {
+      const project = await scan(
+        `module example.com/app
+
+go 1.21
+`,
+        { 'go.env': `GOTOOLCHAIN=${value}\n` },
+      );
+      expect(runtimeFacts(project).runtime).toBe('1.21');
+    },
+  );
+
+  it('ignores comments and blank lines in go.env', async () => {
+    const project = await scan(
+      `module example.com/app
+
+go 1.21
+`,
+      {
+        'go.env': [
+          '# Pin Go toolchain for CI',
+          '',
+          '  # GOTOOLCHAIN=go1.24.0',
+          'GOTOOLCHAIN=go1.23 # trailing comment',
+          '',
+        ].join('\n'),
+      },
+    );
+    expect(runtimeFacts(project).runtime).toBe('1.23');
   });
 });
