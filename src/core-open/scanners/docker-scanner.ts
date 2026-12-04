@@ -248,7 +248,17 @@ async function parseDockerfile(filePath: string, cache?: FileCache): Promise<Doc
 }
 
 /**
+ * Longest value an expanded Compose `image:` may reach. A Docker repository
+ * name is capped at 255 characters and a tag at 128, so anything longer is not
+ * an image reference. Expansion stops there instead of growing without bound.
+ */
+const MAX_COMPOSE_IMAGE_LENGTH = 512;
+
+/**
  * Parse a `.env` file (`KEY=VALUE` lines, `#` comments ignored, no shell execution).
+ * A value longer than MAX_COMPOSE_IMAGE_LENGTH is dropped: it cannot be part of
+ * an image reference, and keeping it would let one substitution step grow
+ * past the cap many times over.
  */
 function parseEnvFile(content: string): Map<string, string> {
   const env = new Map<string, string>();
@@ -264,14 +274,23 @@ function parseEnvFile(content: string): Map<string, string> {
         value = value.slice(1, -1);
       }
     }
+    if (value.length > MAX_COMPOSE_IMAGE_LENGTH) continue;
     env.set(match[1], value);
   }
   return env;
 }
 
+/**
+ * The `.env` next to a Compose file. A symlinked `.env` is ignored: file
+ * discovery never follows symlinks, and following this one would let a
+ * scanned repository read a `KEY=value` file from outside itself (for example
+ * `~/.aws/credentials`) into image names in the report.
+ */
 async function readComposeEnv(composePath: string, cache?: FileCache): Promise<Map<string, string>> {
   const envPath = path.join(path.dirname(composePath), '.env');
   try {
+    const stat = await fs.lstat(envPath);
+    if (!stat.isFile()) return new Map();
     const content = cache
       ? await cache.readTextFile(envPath)
       : await readTextFile(envPath);
@@ -283,7 +302,9 @@ async function readComposeEnv(composePath: string, cache?: FileCache): Promise<M
 
 /**
  * Expand `$NAME`, `${NAME}`, and `${NAME:-default}` in a Compose `image:` value.
- * Returns null if any variable cannot be resolved.
+ * Returns null if any variable cannot be resolved, or if the expansion grows
+ * past MAX_COMPOSE_IMAGE_LENGTH (a self-referencing `.env` value would
+ * otherwise grow exponentially and exhaust memory).
  */
 function substituteComposeEnv(input: string, env: ReadonlyMap<string, string>): string | null {
   const pieces = input.split('$$');
@@ -314,7 +335,7 @@ function substituteComposeEnv(input: string, env: ReadonlyMap<string, string>): 
           return val;
         },
       );
-      if (missing) {
+      if (missing || next.length > MAX_COMPOSE_IMAGE_LENGTH) {
         expanded = null;
         break;
       }

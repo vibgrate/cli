@@ -100,4 +100,57 @@ describe('scanDocker Compose .env and ${VAR:-default} substitution', () => {
     expect(imageRows(scan)).toEqual([{ package: 'library/nginx', currentSpec: '1.27' }]);
     expectNoEnvText(scan);
   });
+
+  it('resolves a .env value that refers to another .env value', async () => {
+    const dir = await writeProject({
+      '.env': ['BASE=redis', 'REDIS_IMAGE=${BASE}:7.2', ''].join('\n'),
+      'docker-compose.yml': ['services:', '  cache:', '    image: ${REDIS_IMAGE}', ''].join('\n'),
+    });
+    dirs.push(dir);
+
+    const scan = await scanDocker(dir, undefined, undefined, true);
+    expect(imageRows(scan)).toEqual([{ package: 'library/redis', currentSpec: '7.2' }]);
+  });
+
+  it('drops a self-referencing .env value instead of expanding it without bound', async () => {
+    // Before the length cap, `A=$A$A…` doubled on every pass and exhausted the heap.
+    const dir = await writeProject({
+      '.env': [`A=${'$A'.repeat(20)}`, `LONG=${'x'.repeat(600)}`, ''].join('\n'),
+      'docker-compose.yml': [
+        'services:',
+        '  loop:',
+        '    image: ${A}',
+        '  long:',
+        '    image: ${LONG}',
+        '  web:',
+        '    image: nginx:1.27',
+        '',
+      ].join('\n'),
+    });
+    dirs.push(dir);
+
+    const scan = await scanDocker(dir, undefined, undefined, true);
+    expect(imageRows(scan)).toEqual([{ package: 'library/nginx', currentSpec: '1.27' }]);
+  });
+
+  it('ignores a symlinked .env so a scan never reads env values from outside the project', async () => {
+    const outside = await writeProject({ 'secrets.env': 'SECRET_IMAGE=leaked-secret-value\n' });
+    dirs.push(outside);
+    const dir = await writeProject({
+      'docker-compose.yml': [
+        'services:',
+        '  app:',
+        '    image: ${SECRET_IMAGE}',
+        '  web:',
+        '    image: nginx:1.27',
+        '',
+      ].join('\n'),
+    });
+    dirs.push(dir);
+    await fs.symlink(path.join(outside, 'secrets.env'), path.join(dir, '.env'));
+
+    const scan = await scanDocker(dir, undefined, undefined, true);
+    expect(imageRows(scan)).toEqual([{ package: 'library/nginx', currentSpec: '1.27' }]);
+    expect(JSON.stringify(scan)).not.toContain('leaked-secret-value');
+  });
 });
