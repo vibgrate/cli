@@ -248,12 +248,119 @@ async function parseDockerfile(filePath: string, cache?: FileCache): Promise<Doc
 }
 
 /**
+ * Longest value an expanded Compose `image:` may reach. A Docker repository
+ * name is capped at 255 characters and a tag at 128, so anything longer is not
+ * an image reference. Expansion stops there instead of growing without bound.
+ */
+const MAX_COMPOSE_IMAGE_LENGTH = 512;
+
+/**
+ * Parse a `.env` file (`KEY=VALUE` lines, `#` comments ignored, no shell execution).
+ * A value longer than MAX_COMPOSE_IMAGE_LENGTH is dropped: it cannot be part of
+ * an image reference, and keeping it would let one substitution step grow
+ * past the cap many times over.
+ */
+function parseEnvFile(content: string): Map<string, string> {
+  const env = new Map<string, string>();
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);
+    if (!match) continue;
+    let value = stripDockerfileComment(match[2]).trim();
+    if (value.length >= 2) {
+      const quote = value[0];
+      if ((quote === '"' || quote === "'") && value.endsWith(quote)) {
+        value = value.slice(1, -1);
+      }
+    }
+    if (value.length > MAX_COMPOSE_IMAGE_LENGTH) continue;
+    env.set(match[1], value);
+  }
+  return env;
+}
+
+/**
+ * The `.env` next to a Compose file. A symlinked `.env` is ignored: file
+ * discovery never follows symlinks, and following this one would let a
+ * scanned repository read a `KEY=value` file from outside itself (for example
+ * `~/.aws/credentials`) into image names in the report.
+ */
+async function readComposeEnv(composePath: string, cache?: FileCache): Promise<Map<string, string>> {
+  const envPath = path.join(path.dirname(composePath), '.env');
+  try {
+    const stat = await fs.lstat(envPath);
+    if (!stat.isFile()) return new Map();
+    const content = cache
+      ? await cache.readTextFile(envPath)
+      : await readTextFile(envPath);
+    return parseEnvFile(content);
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Expand `$NAME`, `${NAME}`, and `${NAME:-default}` in a Compose `image:` value.
+ * Returns null if any variable cannot be resolved, or if the expansion grows
+ * past MAX_COMPOSE_IMAGE_LENGTH (a self-referencing `.env` value would
+ * otherwise grow exponentially and exhaust memory).
+ */
+function substituteComposeEnv(input: string, env: ReadonlyMap<string, string>): string | null {
+  const pieces = input.split('$$');
+  const resolved: string[] = [];
+  for (const piece of pieces) {
+    let current = piece;
+    let expanded: string | null = null;
+    for (let depth = 0; depth < 8; depth++) {
+      let missing = false;
+      const next = current.replace(
+        /\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-)([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+        (
+          _match,
+          braced: string | undefined,
+          op: string | undefined,
+          fallback: string | undefined,
+          bare: string | undefined,
+        ) => {
+          const name = braced ?? bare ?? '';
+          const val = env.get(name);
+          if (op === ':-') {
+            return val !== undefined && val !== '' ? val : (fallback ?? '');
+          }
+          if (val === undefined) {
+            missing = true;
+            return '';
+          }
+          return val;
+        },
+      );
+      if (missing || next.length > MAX_COMPOSE_IMAGE_LENGTH) {
+        expanded = null;
+        break;
+      }
+      if (next === current) {
+        expanded = current;
+        break;
+      }
+      current = next;
+    }
+    if (expanded === null) return null;
+    resolved.push(expanded);
+  }
+  const joined = resolved.join('$');
+  if (UNRESOLVED_DOCKER_ARG.test(joined)) return null;
+  return joined;
+}
+
+/**
  * Parse docker-compose.yml to extract image references.
  */
 async function parseDockerCompose(filePath: string, cache?: FileCache): Promise<DockerImage[]> {
   const content = cache 
     ? await cache.readTextFile(filePath)
     : await readTextFile(filePath);
+  const env = await readComposeEnv(filePath, cache);
   
   const images: DockerImage[] = [];
   
@@ -263,9 +370,18 @@ async function parseDockerCompose(filePath: string, cache?: FileCache): Promise<
   let match: RegExpExecArray | null;
 
   while ((match = imageRegex.exec(content)) !== null) {
-    const imageRef = match[1].trim().replace(/["']/g, ''); // Remove quotes
-    
-    const parsed = parseDockerImage(imageRef);
+    const rawRef = match[1].trim().replace(/["']/g, ''); // Remove quotes
+    const resolved = substituteComposeEnv(rawRef, env);
+    if (
+      resolved === null
+      || resolved === ''
+      || /\s/.test(resolved)
+      || resolved.includes('$')
+    ) {
+      continue;
+    }
+
+    const parsed = parseDockerImage(resolved);
     images.push({
       name: recordedDockerImageName(parsed),
       currentTag: parsed.tag || 'latest',
