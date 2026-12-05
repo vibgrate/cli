@@ -1151,6 +1151,52 @@ function parsePipfile(content: string): PythonDependency[] {
   return deps;
 }
 
+/**
+ * PEP 508 marker variables. setuptools splits a one-line extras value at `;`,
+ * so `bar;python_version<"4"` leaves the marker as a part of its own.
+ */
+const PEP508_MARKER_PART =
+  /^(?:python_(?:full_)?version|os_name|sys_platform|platform_(?:release|system|version|machine|python_implementation)|implementation_(?:name|version)|extra)\b/;
+
+/**
+ * Requirement strings from the body of a `setup.cfg` `[options.extras_require]`
+ * section, read the way setuptools reads it. A `name = value` line starts an
+ * extra and a more deeply indented line continues it. A value that spans lines
+ * holds one requirement per line, and a one-line value holds `;`-separated
+ * requirements. Full-line comments are skipped. Extra names are not packages.
+ */
+function setupCfgExtrasRequirements(body: string): string[] {
+  const values: string[][] = [];
+  let current: string[] | null = null;
+  let keyIndent = 0;
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (current && indent > keyIndent) {
+      current.push(trimmed);
+      continue;
+    }
+    current = null;
+    const delimiter = trimmed.search(/[=:]/);
+    if (delimiter <= 0) continue;
+    keyIndent = indent;
+    current = [trimmed.slice(delimiter + 1).trim()];
+    values.push(current);
+  }
+  const requirements: string[] = [];
+  for (const parts of values) {
+    const items = parts.length > 1 ? parts : parts[0]!.split(';');
+    for (const item of items) {
+      const requirement = item.trim();
+      if (!requirement || requirement.startsWith('#')) continue;
+      if (parts.length === 1 && PEP508_MARKER_PART.test(requirement)) continue;
+      requirements.push(requirement);
+    }
+  }
+  return requirements;
+}
+
 function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersion?: string; name?: string } {
   const result: { deps: PythonDependency[]; pythonVersion?: string; name?: string } = { deps: [] };
 
@@ -1174,6 +1220,19 @@ function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersi
       for (const line of block.split('\n')) {
         const dep = parseRequirementLine(line);
         if (dep) result.deps.push(dep);
+      }
+    }
+  }
+
+  // [options.extras_require]. Every extra is optional. A name that
+  // install_requires also lists stays a production row with that spec.
+  const extrasSection = content.match(/\[options\.extras_require\]([\s\S]*?)(?=\n\s*\[|\n*$)/);
+  if (extrasSection) {
+    const production = new Set(result.deps.map((dep) => dep.normalisedName));
+    for (const requirement of setupCfgExtrasRequirements(extrasSection[1]!)) {
+      const dep = parseRequirementLine(requirement);
+      if (dep && !production.has(dep.normalisedName)) {
+        result.deps.push({ ...dep, section: 'optionalDependencies' });
       }
     }
   }
