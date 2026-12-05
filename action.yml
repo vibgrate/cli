@@ -43,6 +43,10 @@ inputs:
     description: 'Path of the small JSON summary the scan writes (DriftScore, risk level, change since baseline, drift budget verdict). Needs a scanner image that supports --summary-out; older images skip it with a notice.'
     required: false
     default: 'vibgrate-summary.json'
+  junit:
+    description: 'Repo-relative path for the JUnit XML report. Maps to --junit.'
+    required: false
+    default: ''
   vulns:
     description: 'Also scan installed dependencies for known vulnerabilities (adds --vulns). With fetch-depth:0 on checkout, findings are attributed to the introducing commit.'
     required: false
@@ -129,6 +133,7 @@ runs:
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_MAX_WORSENING: ${{ inputs.max-worsening }}
         INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_JUNIT: ${{ inputs.junit }}
         INPUT_VULNS: ${{ inputs.vulns }}
         INPUT_ARGS: ${{ inputs.args }}
         VIBGRATE_DSN: ${{ inputs.dsn }}
@@ -207,6 +212,20 @@ runs:
           fi
           extra+=(--baseline "${INPUT_BASELINE}")
         fi
+        if [ -n "${INPUT_JUNIT}" ]; then
+          case "${INPUT_JUNIT}" in
+            /*|..|../*|*/../*)
+              echo "::error::junit must be a path inside the repository (got '${INPUT_JUNIT}')."
+              exit 1
+              ;;
+          esac
+          junit_compare="${INPUT_JUNIT#./}"
+          output_compare="${output_file#./}"
+          if [ "${junit_compare}" = "${output_compare}" ]; then
+            echo "::error::--junit and --out must be different files."
+            exit 1
+          fi
+        fi
         # The summary needs a scanner image that knows --summary-out. The default
         # image is pinned to a release; an older pin (or an older image-tag set by
         # the caller) would fail on an unknown flag, so probe before passing it.
@@ -216,6 +235,13 @@ runs:
           echo "summary-written=true" >> "$GITHUB_OUTPUT"
         else
           echo "::notice::image ${INPUT_TAG} predates --summary-out; the drift-score outputs will be empty. Use a newer image-tag to get them."
+        fi
+        if [ -n "${INPUT_JUNIT}" ]; then
+          if grep -q -- '--junit' <<<"${help_text}"; then
+            extra+=(--junit "${INPUT_JUNIT}")
+          else
+            echo "::notice::image ${INPUT_TAG} predates --junit; no JUnit report will be written. Use a newer image-tag to get one."
+          fi
         fi
         if [ "${INPUT_VULNS}" = "true" ]; then
           extra+=(--vulns)
