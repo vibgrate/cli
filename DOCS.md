@@ -2427,6 +2427,8 @@ document root's edges are the scan-root lockfile's direct dependencies.
 
 The primary command. Scans your project for upgrade drift.
 
+Runtime version pin precedence: [Runtime pins](#runtime-pins).
+
 ```bash
 vg scan [path] [--vulns] [--full] [--iac] [--format text|json|sarif|md] [--out <file>] [--junit <file>] [--fail-on warn|error|architecture-finding|architecture-warning] [--fail-on-epss <threshold>] [--offline] [--package-manifest <file>] [--no-local-artifacts] [--max-privacy] [--baseline <file>] [--drift-budget <score>] [--drift-worsening <percent>] [--changed-only] [--concurrency <n>]
 ```
@@ -2461,6 +2463,19 @@ vg scan [path] [--vulns] [--full] [--iac] [--format text|json|sarif|md] [--out <
 | `--repository-name <name>` | directory / `package.json` name | Override the repository name recorded for this scan |
 | `--force` | — | Always create a fresh ingest, even when the repository is unchanged since the last scan |
 | `--quiet` | — | Suppress promotional output; scan results are unaffected |
+
+#### Runtime pins
+
+| Language | Sources (in precedence order) | Notes |
+|----------|--------------------------------|-------|
+| Node | `engines.node` > `volta.node` > `.nvmrc` > `.node-version` > `.tool-versions` | `NODE_VERSION` environment variable is not read. |
+| Python | `requires-python` / Poetry / `setup.cfg` `python_requires` / `Pipfile` `[requires]` > `.python-version` > `.tool-versions` | `requirements*.txt` do not set a runtime pin; `PYTHON_VERSION` environment variable is not read. |
+| Ruby | Gemfile `ruby` line > `ruby file:` > `.ruby-version` > `.tool-versions` | `gemspec` `required_ruby_version` is not read. `ruby file:` reads the named file only; it does not fall back through the remaining sources. |
+| Elixir | `mix.exs` `elixir:` > `.tool-versions` | `.elixir-version` is not read. |
+| PHP | `require.php` > `config.platform.php` > `.php-version` > `.tool-versions` | `PHP_VERSION` environment variable is not read. |
+| Go | `toolchain` in `go.mod` > `GOTOOLCHAIN` in `go.env` > `go` directive — effective version is the newer of toolchain and go directive | The `GOTOOLCHAIN` environment variable is not read. |
+| Java | POM properties / `maven-compiler-plugin` / Gradle toolchain first, then `.java-version` > `.sdkmanrc` > `.tool-versions` | `JAVA_HOME` is not read. |
+| Rust | Cargo edition only | `rust-version` and `rust-toolchain.toml` are not read yet. |
 
 Switches (flags that take no value, such as `--vulns`, `--offline` or `--no-graph`) are off unless you pass them. They do not accept a value or an invented `--no-` form: `--vulns=false`, `--vulns=true` and `--no-vulns` stop with exit code `5` and name the form that works. In a CI template, add or leave out the flag itself rather than passing `true` or `false`.
 
