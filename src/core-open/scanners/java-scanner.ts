@@ -828,6 +828,89 @@ async function findJavaManifests(rootDir: string): Promise<string[]> {
   return findFiles(rootDir, (name) => JAVA_MANIFEST_FILES.has(name));
 }
 
+/**
+ * Java version from a jenv, SDKMAN or asdf version name: the first `-`-separated
+ * part that starts with a digit, so `17`, `openjdk64-17.0.10`, `17.0.10-tem` and
+ * `temurin-17.0.10+7` all give `17`, the major a build file declares. The legacy
+ * `1.8` form stays `1.8`, as a build file writes it. `system` and other names
+ * without a version give none.
+ */
+export function javaPinVersion(name: string): string | undefined {
+  for (const part of name.split('-')) {
+    const match = /^(\d+)(?:\.(\d+))?/.exec(part);
+    if (!match) continue;
+    return match[1] === '1' && match[2] !== undefined ? `1.${match[2]}` : match[1];
+  }
+  return undefined;
+}
+
+/** Non-blank lines with a `#` comment removed, after any byte order mark. */
+function pinFileLines(content: string): string[] {
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const lines: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+/** Java version from jenv's `.java-version`: the first token of its first line. */
+export function javaVersionFromJavaVersionFile(content: string): string | undefined {
+  const line = pinFileLines(content)[0];
+  return line ? javaPinVersion(line.split(/\s+/)[0]!) : undefined;
+}
+
+/** Java version from the `java=` entry of SDKMAN's `.sdkmanrc`, such as `java=17.0.10-tem`. */
+export function javaVersionFromSdkmanrc(content: string): string | undefined {
+  for (const line of pinFileLines(content)) {
+    const match = /^java\s*=\s*(\S+)/.exec(line);
+    if (match) return javaPinVersion(match[1]!);
+  }
+  return undefined;
+}
+
+/**
+ * Java version from the `java` entry of asdf's `.tool-versions`: the first of its
+ * names with a version in it, so `java system temurin-17.0.10` gives `17`.
+ */
+export function javaVersionFromToolVersions(content: string): string | undefined {
+  for (const line of pinFileLines(content)) {
+    const [tool, ...names] = line.split(/\s+/);
+    if (tool !== 'java') continue;
+    for (const name of names) {
+      const version = javaPinVersion(name);
+      if (version) return version;
+    }
+  }
+  return undefined;
+}
+
+/** Pin files in the order they win: jenv, then SDKMAN, then asdf. */
+const JAVA_PIN_FILES: ReadonlyArray<readonly [string, (content: string) => string | undefined]> = [
+  ['.java-version', javaVersionFromJavaVersionFile],
+  ['.sdkmanrc', javaVersionFromSdkmanrc],
+  ['.tool-versions', javaVersionFromToolVersions],
+];
+
+/**
+ * Java version pinned beside the manifest, for a build that declares none.
+ * A missing, unreadable or unparsable pin file is skipped.
+ */
+async function javaVersionFromPinFiles(dir: string, io: LockfileIo): Promise<string | undefined> {
+  for (const [name, read] of JAVA_PIN_FILES) {
+    const file = path.join(dir, name);
+    try {
+      if (!(await io.exists(file))) continue;
+      const version = read(await io.readText(file));
+      if (version) return version;
+    } catch {
+      // An optional pin file must not fail the project scan.
+    }
+  }
+  return undefined;
+}
+
 async function scanOneJavaProject(
   dir: string,
   manifestFiles: string[],
@@ -902,6 +985,11 @@ async function scanOneJavaProject(
       }
     }
   }
+
+  // POM properties, maven-compiler-plugin and the Gradle toolchain win. A build
+  // that pins the JDK only with jenv, SDKMAN or asdf otherwise reports no
+  // runtime and no runtime lag (#711).
+  if (!javaVersion) javaVersion = await javaVersionFromPinFiles(dir, lockIo);
 
   // Determine Java runtime lag
   let runtimeMajorsBehind: number | undefined;
