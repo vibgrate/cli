@@ -2427,6 +2427,8 @@ document root's edges are the scan-root lockfile's direct dependencies.
 
 The primary command. Scans your project for upgrade drift.
 
+Runtime version pin precedence: [Runtime pins](#runtime-pins).
+
 ```bash
 vg scan [path] [--vulns] [--full] [--iac] [--format text|json|sarif|md] [--out <file>] [--junit <file>] [--fail-on warn|error|architecture-finding|architecture-warning] [--fail-on-epss <threshold>] [--offline] [--package-manifest <file>] [--no-local-artifacts] [--max-privacy] [--baseline <file>] [--drift-budget <score>] [--drift-worsening <percent>] [--changed-only] [--concurrency <n>]
 ```
@@ -2461,6 +2463,19 @@ vg scan [path] [--vulns] [--full] [--iac] [--format text|json|sarif|md] [--out <
 | `--repository-name <name>` | directory / `package.json` name | Override the repository name recorded for this scan |
 | `--force` | — | Always create a fresh ingest, even when the repository is unchanged since the last scan |
 | `--quiet` | — | Suppress promotional output; scan results are unaffected |
+
+#### Runtime pins
+
+| Language | Sources (in precedence order) | Notes |
+|----------|--------------------------------|-------|
+| Node | `engines.node` > `volta.node` > `.nvmrc` > `.node-version` > `.tool-versions` | |
+| Python | `requires-python` / Poetry / `setup.cfg` `python_requires` / `Pipfile` `[requires]` > `.python-version` > `.tool-versions` | |
+| Ruby | Gemfile/gemspec `ruby` line > `ruby file:` > `.ruby-version` > `.tool-versions` | |
+| Elixir | `mix.exs` `elixir:` > `.tool-versions` | |
+| PHP | `require.php` > `config.platform.php` > `.php-version` > `.tool-versions` | |
+| Go | `toolchain` in `go.mod` > `GOTOOLCHAIN` in `go.env` > `go` directive — effective version is the newer of toolchain and go directive | |
+| Java | POM properties / `maven-compiler-plugin` / Gradle toolchain first, then `.java-version` > `.sdkmanrc` > `.tool-versions` | |
+| Rust | Cargo edition year only | Not `rust-version` or `rust-toolchain.toml` until #722 lands. |
 
 Switches (flags that take no value, such as `--vulns`, `--offline` or `--no-graph`) are off unless you pass them. They do not accept a value or an invented `--no-` form: `--vulns=false`, `--vulns=true` and `--no-vulns` stop with exit code `5` and name the form that works. In a CI template, add or leave out the flag itself rather than passing `true` or `false`.
 
