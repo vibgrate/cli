@@ -1240,6 +1240,232 @@ function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersi
   return result;
 }
 
+type SetupPyToken = { kind: 'name' | 'string' | 'punctuation'; value: string; line: number };
+
+function decodeSetupPyString(raw: string, prefix: string): string | undefined {
+  const bodyStart = prefix.length + (raw[prefix.length] === raw[prefix.length + 1] ? 3 : 1);
+  const delimiterLength = bodyStart - prefix.length;
+  const body = raw.slice(bodyStart, -delimiterLength);
+  if (prefix.toLowerCase().includes('r')) return body;
+
+  let value = '';
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] !== '\\') {
+      value += body[i];
+      continue;
+    }
+
+    const escaped = body[++i];
+    if (escaped === undefined) return undefined;
+    const escapes: Record<string, string> = {
+      '\\': '\\',
+      "'": "'",
+      '"': '"',
+      a: '\x07',
+      b: '\b',
+      f: '\f',
+      n: '\n',
+      r: '\r',
+      t: '\t',
+      v: '\v',
+    };
+    if (!(escaped in escapes)) return undefined;
+    value += escapes[escaped]!;
+  }
+  return value;
+}
+
+function setupPyTokens(content: string): SetupPyToken[] {
+  const tokens: SetupPyToken[] = [];
+  let line = 1;
+  for (let i = 0; i < content.length;) {
+    const char = content[i]!;
+    if (/\s/.test(char)) {
+      if (char === '\n') line++;
+      i++;
+      continue;
+    }
+    if (char === '#') {
+      while (i < content.length && content[i] !== '\n') i++;
+      continue;
+    }
+
+    let prefix = '';
+    let quoteAt = i;
+    if (char !== "'" && char !== '"') {
+      const prefixMatch = content.slice(i).match(/^([A-Za-z]+)(?=['"])/);
+      if (prefixMatch) {
+        prefix = prefixMatch[1]!;
+        quoteAt += prefix.length;
+      }
+    }
+    if (content[quoteAt] === "'" || content[quoteAt] === '"') {
+      const quote = content[quoteAt]!;
+      const delimiter = content.slice(quoteAt, quoteAt + 3) === quote.repeat(3) ? quote.repeat(3) : quote;
+      let end = quoteAt + delimiter.length;
+      while (end < content.length) {
+        if (content[end] === '\\') {
+          if (content[end + 1] === '\n') line++;
+          end += 2;
+        } else if (content.slice(end, end + delimiter.length) === delimiter) {
+          break;
+        } else {
+          if (content[end] === '\n') line++;
+          end++;
+        }
+      }
+      const closed = end < content.length;
+      const raw = content.slice(i, closed ? end + delimiter.length : end);
+      const staticPrefix = ['', 'r', 'u', 'ur', 'ru'].includes(prefix.toLowerCase());
+      const value = closed && staticPrefix ? decodeSetupPyString(raw, prefix) : undefined;
+      tokens.push({ kind: value === undefined ? 'punctuation' : 'string', value: value ?? raw, line });
+      i = closed ? end + delimiter.length : end;
+      continue;
+    }
+
+    const nameMatch = content.slice(i).match(/^[A-Za-z_]\w*/);
+    if (nameMatch) {
+      tokens.push({ kind: 'name', value: nameMatch[0], line });
+      i += nameMatch[0].length;
+      continue;
+    }
+    tokens.push({ kind: 'punctuation', value: char, line });
+    i++;
+  }
+  return tokens;
+}
+
+function splitSetupPyItems(tokens: SetupPyToken[]): SetupPyToken[][] | undefined {
+  const items: SetupPyToken[][] = [];
+  let item: SetupPyToken[] = [];
+  const stack: string[] = [];
+  for (const token of tokens) {
+    if (token.value === ',' && stack.length === 0) {
+      if (item.length) items.push(item);
+      item = [];
+      continue;
+    }
+    if (['(', '[', '{'].includes(token.value)) stack.push(token.value);
+    else if ([')', ']', '}'].includes(token.value)) {
+      const expected = token.value === ')' ? '(' : token.value === ']' ? '[' : '{';
+      if (stack.pop() !== expected) return undefined;
+    }
+    item.push(token);
+  }
+  if (stack.length) return undefined;
+  if (item.length) items.push(item);
+  return items;
+}
+
+function setupPyStringList(tokens: SetupPyToken[]): string[] | undefined {
+  if (tokens.length === 1 && tokens[0]!.kind === 'string') return [tokens[0]!.value];
+  if (tokens[0]?.value !== '[' || tokens[tokens.length - 1]?.value !== ']') return undefined;
+  const items = splitSetupPyItems(tokens.slice(1, -1));
+  if (!items) return undefined;
+  const values: string[] = [];
+  for (const item of items) {
+    if (item.length !== 1 || item[0]!.kind !== 'string') return undefined;
+    values.push(item[0]!.value);
+  }
+  return values;
+}
+
+function setupPyExtras(tokens: SetupPyToken[]): Array<[string, string[]]> | undefined {
+  if (tokens[0]?.value !== '{' || tokens[tokens.length - 1]?.value !== '}') return undefined;
+  const entries = splitSetupPyItems(tokens.slice(1, -1));
+  if (!entries) return undefined;
+  const result: Array<[string, string[]]> = [];
+  for (const entry of entries) {
+    const colon = entry.findIndex((token) => token.value === ':');
+    if (colon !== 1 || entry[0]!.kind !== 'string') continue;
+    const requirements = setupPyStringList(entry.slice(colon + 1));
+    if (requirements) result.push([entry[0]!.value, requirements]);
+  }
+  return result;
+}
+
+function setupPyCall(tokens: SetupPyToken[]): SetupPyToken[][] | undefined {
+  let importedSetup: string | undefined;
+  for (let i = 0; i + 2 < tokens.length; i++) {
+    if (
+      tokens[i]!.value !== 'from' ||
+      tokens[i + 1]!.value !== 'setuptools' ||
+      tokens[i + 2]!.value !== 'import'
+    ) continue;
+    for (let j = i + 3; j < tokens.length && tokens[j]!.line === tokens[i]!.line; j++) {
+      if (tokens[j]!.value === ';') break;
+      if (tokens[j]!.kind === 'name' && tokens[j]!.value === 'setup') {
+        importedSetup = tokens[j + 1]?.value === 'as' ? tokens[j + 2]?.value : 'setup';
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    const token = tokens[i]!;
+    const setuptoolsCall =
+      i >= 2 &&
+      tokens[i - 2]!.value === 'setuptools' &&
+      tokens[i - 1]!.value === '.' &&
+      (i < 3 || tokens[i - 3]!.value !== '.');
+    const importedCall = token.value === importedSetup && (i === 0 || tokens[i - 1]!.value !== '.');
+    if (
+      token.kind !== 'name' ||
+      tokens[i + 1]!.value !== '(' ||
+      (!setuptoolsCall && !importedCall)
+    ) continue;
+
+    let depth = 1;
+    let end = i + 2;
+    for (; end < tokens.length && depth > 0; end++) {
+      if (tokens[end]!.value === '(') depth++;
+      else if (tokens[end]!.value === ')') depth--;
+    }
+    if (depth !== 0) return undefined;
+    return splitSetupPyItems(tokens.slice(i + 2, end - 1));
+  }
+  return undefined;
+}
+
+function parseSetupPy(content: string): { deps: PythonDependency[]; pythonVersion?: string; name?: string } {
+  const call = setupPyCall(setupPyTokens(content));
+  const result: { deps: PythonDependency[]; pythonVersion?: string; name?: string } = { deps: [] };
+  if (!call) return result;
+
+  const production: PythonDependency[] = [];
+  const extras: Array<[string, string[]]> = [];
+  for (const argument of call) {
+    if (argument[0]?.kind !== 'name' || argument[1]?.value !== '=') continue;
+    const key = argument[0].value;
+    const value = argument.slice(2);
+    if (key === 'name' && value.length === 1 && value[0]!.kind === 'string') {
+      result.name = value[0]!.value;
+    } else if (key === 'python_requires' && value.length === 1 && value[0]!.kind === 'string') {
+      result.pythonVersion = value[0]!.value;
+    } else if (key === 'install_requires') {
+      const requirements = setupPyStringList(value);
+      for (const requirement of requirements ?? []) {
+        const dep = parseRequirementLine(requirement);
+        if (dep) production.push(dep);
+      }
+    } else if (key === 'extras_require') {
+      extras.push(...(setupPyExtras(value) ?? []));
+    }
+  }
+
+  result.deps.push(...production);
+  const productionNames = new Set(production.map((dep) => dep.normalisedName));
+  for (const [, requirements] of extras) {
+    for (const requirement of requirements) {
+      const dep = parseRequirementLine(requirement);
+      if (dep && !productionNames.has(dep.normalisedName)) {
+        result.deps.push({ ...dep, section: 'optionalDependencies' });
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * A pyenv or asdf version token.
  * `system`, `latest`, and a virtualenv name do not match, so they stay
@@ -1413,7 +1639,9 @@ async function scanOnePythonProject(
 ): Promise<ProjectScan> {
   const relDir = path.relative(rootDir, dir) || '.';
   let projectName = path.basename(dir === rootDir ? rootDir : dir);
+  let projectNamePriority = 0;
   let pythonVersion: string | undefined;
+  let pythonVersionPriority = 0;
   // Every manifest row is kept until `pickPythonDep` chooses one per name.
   // Path order, not directory enumeration order, decides which row of the
   // winning section is first. Production beats development.
@@ -1425,17 +1653,43 @@ async function scanOnePythonProject(
 
     if (fileName === 'pyproject.toml') {
       const parsed = parsePyprojectToml(content);
-      if (parsed.projectName) projectName = parsed.projectName;
-      if (parsed.pythonVersion) pythonVersion = parsed.pythonVersion;
+      if (parsed.projectName) {
+        projectName = parsed.projectName;
+        projectNamePriority = 3;
+      }
+      if (parsed.pythonVersion) {
+        pythonVersion = parsed.pythonVersion;
+        pythonVersionPriority = 4;
+      }
       for (const dep of parsed.dependencies) sourced.push({ path: f, dep });
     } else if (fileName === 'setup.cfg') {
       const parsed = parseSetupCfg(content);
-      if (parsed.name) projectName = parsed.name;
-      if (parsed.pythonVersion && !pythonVersion) pythonVersion = parsed.pythonVersion;
+      if (parsed.name && projectNamePriority < 2) {
+        projectName = parsed.name;
+        projectNamePriority = 2;
+      }
+      if (parsed.pythonVersion && pythonVersionPriority < 3) {
+        pythonVersion = parsed.pythonVersion;
+        pythonVersionPriority = 3;
+      }
+      for (const dep of parsed.deps) sourced.push({ path: f, dep });
+    } else if (fileName === 'setup.py') {
+      const parsed = parseSetupPy(content);
+      if (parsed.name && projectNamePriority < 1) {
+        projectName = parsed.name;
+        projectNamePriority = 1;
+      }
+      if (parsed.pythonVersion && pythonVersionPriority < 2) {
+        pythonVersion = parsed.pythonVersion;
+        pythonVersionPriority = 2;
+      }
       for (const dep of parsed.deps) sourced.push({ path: f, dep });
     } else if (fileName === 'Pipfile') {
       const parsedVersion = pipfilePythonVersion(content);
-      if (parsedVersion && !pythonVersion) pythonVersion = parsedVersion;
+      if (parsedVersion && pythonVersionPriority < 1) {
+        pythonVersion = parsedVersion;
+        pythonVersionPriority = 1;
+      }
       for (const dep of parsePipfile(content)) sourced.push({ path: f, dep });
     } else if (isRequirementsFile(fileName)) {
       const section = requirementsManifestSection(fileName);
@@ -1444,9 +1698,27 @@ async function scanOnePythonProject(
     }
   }
 
-  sourced.sort((a, b) => compareCodeUnits(a.path, b.path));
+  const pyprojectNames = new Set(
+    sourced
+      .filter((row) => path.basename(row.path) === 'pyproject.toml')
+      .map((row) => row.dep.normalisedName),
+  );
+  const setupCfgNames = new Set(
+    sourced
+      .filter((row) => path.basename(row.path) === 'setup.cfg')
+      .map((row) => row.dep.normalisedName),
+  );
+  const selectedRows = sourced.filter((row) => {
+    const fileName = path.basename(row.path);
+    if (fileName === 'setup.cfg') return !pyprojectNames.has(row.dep.normalisedName);
+    if (fileName === 'setup.py') {
+      return !pyprojectNames.has(row.dep.normalisedName) && !setupCfgNames.has(row.dep.normalisedName);
+    }
+    return true;
+  });
+  selectedRows.sort((a, b) => compareCodeUnits(a.path, b.path));
   const allDeps = new Map<string, PythonDependency>();
-  for (const dep of collapsePythonDeps(sourced.map((row) => row.dep))) {
+  for (const dep of collapsePythonDeps(selectedRows.map((row) => row.dep))) {
     allDeps.set(dep.normalisedName, dep);
   }
 
