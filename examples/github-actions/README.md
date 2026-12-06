@@ -32,9 +32,9 @@ jobs:
           node-version: 24
 
       # Pin the calendar version you tested. Do not use @latest on a gate.
-      # 2026.1005.1 is the scanner image pin in action.yml (image-tag).
+      # Same calendar version as the image-tag default in action.yml (see Pins below).
       - name: Install Vibgrate CLI
-        run: npm install -g @vibgrate/cli@2026.1005.1
+        run: npm install -g @vibgrate/cli@2026.1204.1
 
       - name: Drift gate
         run: vg scan --format json --out vibgrate-report.json --fail-on error --drift-budget 40
@@ -53,7 +53,7 @@ That step exits **2** when an error-level finding exists or DriftScore is above 
 The same flags without a global install:
 
 ```bash
-npx @vibgrate/cli@2026.1005.1 scan --format json --out vibgrate-report.json --fail-on error --drift-budget 40
+npx @vibgrate/cli@2026.1204.1 scan --format json --out vibgrate-report.json --fail-on error --drift-budget 40
 ```
 
 ### Pins
@@ -63,7 +63,7 @@ npx @vibgrate/cli@2026.1005.1 scan --format json --out vibgrate-report.json --fa
 | Node.js | 24 or newer (`actions/setup-node@v4`, `node-version: 24`). |
 | Checkout, setup-node, upload-artifact, CodeQL upload | These examples use major tags: `actions/checkout@v4`, `actions/setup-node@v4`, `actions/upload-artifact@v4`, `github/codeql-action/upload-sarif@v3`. In a repository you keep, pin each `uses:` to a full commit SHA. |
 | CLI on the runner | `npm install -g @vibgrate/cli@<calendar version>`, then `vg`. A gate should not float on `@latest`. |
-| Composite Action | `uses: vibgrate/cli@v1` moves the wrapper. The scanner image stays on `image-tag`. The default in `action.yml` is `2026.1005.1`. Set `image-tag` when `v1` must not pick up a newer image. |
+| Composite Action | `uses: vibgrate/cli@v1` moves the wrapper. The scanner image stays on `image-tag`. The default in `action.yml` is `2026.1204.1`. Set `image-tag` when `v1` must not pick up a newer image. |
 
 `vg build` copies each `uses:` string into the code map. It does not resolve a tag to a commit. See [Action pins in the code map](../../docs/ci/github-actions.md#action-pins-in-the-code-map).
 
@@ -76,7 +76,7 @@ Omit `image-tag` to use that default. Omit `fail-on` and the job does not fail o
     output: vibgrate-report.json
     fail-on: error
     args: --drift-budget 40
-    image-tag: "2026.1005.1"
+    image-tag: "2026.1204.1"
 ```
 
 `fail-on`, `max-score`, and `fail-on-epss` are separate gates on the same Action. `max-score` is a DriftScore from 0 to 100 and maps to `--drift-budget`. `fail-on-epss` is a probability from 0 to 1 and maps to `--fail-on-epss`. Leave `fail-on-epss` empty to never fail on EPSS. It needs `vulns: true`; without that the step fails before the scan and tells you to set it. A value that is not a number from 0 to 1 fails the step before the scan. A scanner image that does not list `--fail-on-epss` in `scan --help` prints a notice and runs the scan without that flag.
@@ -90,6 +90,34 @@ Omit `image-tag` to use that default. Omit `fail-on` and the job does not fail o
     max-score: 40
     fail-on-epss: '0.1'
 ```
+
+## Read the result from a later step
+
+The composite Action publishes the scan result as step outputs, so a workflow can act on the score without parsing the JSON report. The CLI examples above do not: they install the CLI and run `vg` directly, and only a step with `uses: vibgrate/cli@v1` and an `id` has outputs.
+
+| Output | Value |
+| --- | --- |
+| `drift-score` | DriftScore, 0-100 (lower is better). Empty when drift was not measured, never `0`. |
+| `risk-level` | `low`, `moderate` or `high`. Empty when there is no score. |
+| `score-delta` | Change since the baseline (positive = worse). Empty when no baseline was compared. |
+| `summary-file` | Path of the summary JSON the scan wrote (`vibgrate-summary.json`). |
+
+The summary step inside the Action runs with `if: always()`, so a gate that failed on its budget still reports the score that failed it. Read the outputs from a step that also runs `if: always()` — a plain step is skipped once the gate exits 2:
+
+```yaml
+- id: drift
+  uses: vibgrate/cli@v1
+  with:
+    fail-on: error
+    max-score: 40
+
+# if: always() — the step above exits 2 on a breach, which would otherwise skip this one.
+- name: Report DriftScore
+  if: always()
+  run: echo "DriftScore ${{ steps.drift.outputs.drift-score }} (${{ steps.drift.outputs.risk-level }})"
+```
+
+Two things leave the outputs empty without failing the job: an `image-tag` whose scanner image predates `--summary-out`, and a runner without `jq`. Both print a notice in the log; the scan result itself is unaffected. GitHub-hosted runners ship `jq`, so the note matters for self-hosted runners and for a downgraded `image-tag`. The summary file is written either way, and it also records the `driftBudget` verdict. The long form of this table is [Read the score in a later step](../../docs/ci/github-actions.md#read-the-score-in-a-later-step).
 
 ## When the job fails, and when it only warns
 
