@@ -381,8 +381,8 @@ export interface LockfileGraph {
  * walks. Tries `package-lock.json` (or `npm-shrinkwrap.json` when that file is
  * absent), `pnpm-lock.yaml`, `yarn.lock`,
  * `Cargo.lock`, `go.sum`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Gemfile.lock`,
- * `composer.lock`, then `packages.lock.json`, and returns `undefined` when
- * none is present. A lockfile that exists but is
+ * `composer.lock`, `packages.lock.json`, then `pubspec.lock`, and returns
+ * `undefined` when none is present. A lockfile that exists but is
  * truncated or invalid throws
  * {@link LockfileParseError} — a partial prefix is not a graph.
  */
@@ -403,7 +403,8 @@ export function fullDependencyGraph(root: string): LockfileGraph | undefined {
     pipfileLockGraph(root) ??
     componentsOnly(gemfileLockTree(root), 'ruby') ??
     composerLockGraph(root) ??
-    packagesLockGraph(root)
+    packagesLockGraph(root) ??
+    componentsOnly(pubspecLockTree(root), 'dart')
   );
 }
 
@@ -1169,6 +1170,62 @@ function packagesLockGraph(root: string): LockfileGraph | undefined {
     rootDependsOn: uniqSorted(rootDependsOn),
     ecosystem: 'dotnet',
   };
+}
+
+/**
+ * `pubspec.lock` sources that are packages the project installs. `hosted`
+ * is pub.dev or another pub server. `git` keeps its `pkg:pub` identity, the
+ * same way a git gem keeps `pkg:gem`. `sdk` entries (`flutter`,
+ * `flutter_test`, the `0.0.0` pins) come with the SDK, and `path` entries are
+ * local packages, so neither is a component. An entry with any other source,
+ * or none, is skipped.
+ */
+const PUBSPEC_LOCK_COMPONENT_SOURCES: ReadonlySet<string> = new Set(['hosted', 'git']);
+
+/**
+ * `pubspec.lock` `packages:` — every locked package with a component source
+ * and a `version`. Package keys sit at two spaces and their fields at four,
+ * so the nested `description` map (six spaces) and the `sdks:` block are not
+ * read as packages. Any other two-space line ends the open entry, so its
+ * fields are not written onto the package before it. `dependency: "direct dev"` is not an install mark: pub
+ * writes `transitive` for every indirect package, whichever direct package
+ * pulled it in, so development marks come from `pubspec.yaml`. The file
+ * records no edges. A truncated or invalid file throws
+ * {@link LockfileParseError} from `readCheckedText`.
+ */
+function pubspecLockTree(root: string): LockfileComponent[] | undefined {
+  const text = readCheckedText(root, 'pubspec.lock');
+  if (text === undefined) return undefined;
+  reportLockfileFields(root, 'pubspec.lock', (rel, notes) => notePubspecLockText(text, rel, notes));
+  const section = sectionOf(text, 'packages');
+  if (!section) return undefined;
+  const out = new Map<string, LockfileComponent>();
+  let name: string | undefined;
+  let source: string | undefined;
+  let version: string | undefined;
+  const flush = (): void => {
+    if (name && version && source && PUBSPEC_LOCK_COMPONENT_SOURCES.has(source)) {
+      rememberComponent(out, { package: name, version });
+    }
+  };
+  // A CRLF line still matches: `\s*$` takes the trailing `\r`.
+  for (const line of section.split('\n')) {
+    if (/^ {2}\S/.test(line)) {
+      flush();
+      name = /^ {2}([A-Za-z0-9_.]+):\s*$/.exec(line)?.[1];
+      source = undefined;
+      version = undefined;
+      continue;
+    }
+    if (!name) continue;
+    const field = /^ {4}(source|version):\s*(?:"([^"\s]+)"|'([^'\s]+)'|([^"'\s#]+))\s*(?:#.*)?$/.exec(line);
+    if (!field) continue;
+    const value = field[2] ?? field[3] ?? field[4];
+    if (field[1] === 'source') source = value;
+    else version = value;
+  }
+  flush();
+  return out.size ? sortComponents(out) : undefined;
 }
 
 /** npm `package-lock.json` or `npm-shrinkwrap.json` — JSON, deterministic, no dependency. */

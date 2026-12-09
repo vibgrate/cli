@@ -1199,6 +1199,91 @@ describe('lockfileVersion — dart (pubspec.lock)', () => {
   });
 });
 
+describe('fullDependencyGraph — dart (pubspec.lock)', () => {
+  const entry = (name: string, source: string | undefined, version: string | undefined): string[] => [
+    `  ${name}:`,
+    '    dependency: transitive',
+    ...(source ? [`    source: ${source}`] : []),
+    ...(version ? [`    version: "${version}"`] : []),
+  ];
+
+  it('lists hosted and git packages under the dart ecosystem, with no edges', () => {
+    write(
+      'pubspec.lock',
+      ['packages:', ...entry('meta', 'hosted', '1.11.0'), ...entry('forked', 'git', '0.3.0'), ''].join('\n'),
+    );
+    expect(fullDependencyGraph(root)).toEqual({
+      components: [
+        { package: 'forked', version: '0.3.0' },
+        { package: 'meta', version: '1.11.0' },
+      ],
+      edges: undefined,
+      rootDependsOn: [],
+      ecosystem: 'dart',
+    });
+  });
+
+  it('skips sdk, path, unknown-source, source-less and version-less entries, and the sdks block', () => {
+    write(
+      'pubspec.lock',
+      [
+        'packages:',
+        // Each entry starts clean: `bare` does not inherit `meta`'s source,
+        // and `unversioned` does not inherit `bare`'s version.
+        ...entry('meta', 'hosted', '1.11.0'),
+        ...entry('bare', undefined, '1.0.0'),
+        ...entry('unversioned', 'hosted', undefined),
+        ...entry('odd', 'somewhere', '1.0.0'),
+        ...entry('sky_engine', 'sdk', '0.0.99'),
+        ...entry('local_utils', 'path', '0.1.0'),
+        'sdks:',
+        '  dart: ">=3.2.0 <4.0.0"',
+        '',
+      ].join('\n'),
+    );
+    expect(fullDependencyTree(root)).toEqual([{ package: 'meta', version: '1.11.0' }]);
+  });
+
+  it('reads single-quoted and unquoted values and a trailing comment, and does not carry fields across an unknown two-space line', () => {
+    write(
+      'pubspec.lock',
+      [
+        'packages:',
+        '  alpha:',
+        "    source: 'hosted'",
+        "    version: '1.2.3'",
+        '  not-a-package:',
+        '    source: hosted',
+        '    version: "9.9.9"',
+        '  beta:',
+        '    source: hosted',
+        '    version: 2.0.0  # pinned',
+        '',
+      ].join('\n'),
+    );
+    expect(fullDependencyTree(root)).toEqual([
+      { package: 'alpha', version: '1.2.3' },
+      { package: 'beta', version: '2.0.0' },
+    ]);
+  });
+
+  it('returns undefined when pubspec.lock lists only SDK and path packages', () => {
+    write('pubspec.lock', ['packages:', ...entry('flutter', 'sdk', '0.0.0'), ...entry('local_utils', 'path', '0.1.0'), ''].join('\n'));
+    expect(fullDependencyGraph(root)).toBeUndefined();
+  });
+
+  it('is read after every other lockfile in the same directory', () => {
+    write('pubspec.lock', ['packages:', ...entry('meta', 'hosted', '1.11.0'), ''].join('\n'));
+    write('composer.lock', JSON.stringify({ packages: [{ name: 'psr/log', version: '3.0.2' }] }));
+    expect(fullDependencyGraph(root)?.ecosystem).toBe('php');
+  });
+
+  it('throws LockfileParseError on a truncated pubspec.lock', () => {
+    write('pubspec.lock', ['packages:', '  meta:', '    version: "1.11'].join('\n'));
+    expect(() => fullDependencyGraph(root)).toThrow(LockfileParseError);
+  });
+});
+
 describe('lockfileVersion — java (gradle.lockfile)', () => {
   const LOCKFILE = [
     '# This is a comment, never a match',

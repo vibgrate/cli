@@ -3,7 +3,7 @@
 // and re-run the vendor script. Apache-2.0.
 import * as path from 'node:path';
 import * as semver from 'semver';
-import { readTextFile, FileCache } from '../utils/fs.js';
+import { pathExists, readTextFile, FileCache } from '../utils/fs.js';
 import { recordedSemver } from '../utils/recorded-semver.js';
 import { assertLockfileText, LockfileParseError, rethrowLockfileParseError } from '../utils/lockfile-parse.js';
 import { lockfileWarningPath, notePubspecLockText, withLockfileNotes } from '../utils/lockfile-unknown.js';
@@ -498,6 +498,34 @@ export async function scanDartProjects(
   return results;
 }
 
+/** `resolution: workspace` at the top level of a `pubspec.yaml` (Dart 3.6+ pub workspaces). */
+const PUB_WORKSPACE_RESOLUTION = /^resolution:\s*['"]?workspace['"]?\s*(?:#.*)?$/m;
+
+/**
+ * The `pubspec.lock` that pins this project. A pub workspace member
+ * (`resolution: workspace`) has none of its own: `dart pub get` writes one
+ * lock at the workspace root. For a member, the nearest `pubspec.lock` in a
+ * parent directory, up to the scan root, is used when the member directory
+ * has none. Any other project reads only the lock beside its `pubspec.yaml`.
+ */
+async function pubspecLockPath(dir: string, rootDir: string, manifest: string, cache?: FileCache): Promise<string> {
+  const own = path.join(dir, 'pubspec.lock');
+  if (!PUB_WORKSPACE_RESOLUTION.test(manifest)) return own;
+  const exists = (p: string) => (cache ? cache.pathExists(p) : pathExists(p));
+  if (await exists(own)) return own;
+  const root = path.resolve(rootDir);
+  let current = path.resolve(dir);
+  for (;;) {
+    const parent = path.dirname(current);
+    const rel = path.relative(root, parent);
+    // Stop at the scan root: a lock above it is outside the scan.
+    if (parent === current || rel.startsWith('..') || path.isAbsolute(rel)) return own;
+    current = parent;
+    const candidate = path.join(current, 'pubspec.lock');
+    if (await exists(candidate)) return candidate;
+  }
+}
+
 async function findDartManifests(rootDir: string): Promise<string[]> {
   const { findFiles } = await import('../utils/fs.js');
   return findFiles(rootDir, (name) => DART_MANIFEST_FILES.has(name));
@@ -518,7 +546,7 @@ async function scanOneDartProject(
   const { dartVersion: dartVersionConstraint, deps: allDeps } = parsePubspecYaml(content);
   
   // Try to read pubspec.lock for exact versions
-  const lockPath = path.join(dir, 'pubspec.lock');
+  const lockPath = await pubspecLockPath(dir, rootDir, content, cache);
   let resolvedVersions = new Map<string, string>();
   try {
     resolvedVersions = await parsePubspecLock(lockPath, cache);
