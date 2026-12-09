@@ -33,7 +33,7 @@ jobs:
 
       # Calendar pin. Same version as action.yml image-tag. Do not use @latest on a gate.
       - name: Install Vibgrate CLI
-        run: npm install -g @vibgrate/cli@2026.1204.1
+        run: npm install -g @vibgrate/cli@2026.1209.1
 
       - name: Drift gate
         run: vg scan --format json --out vibgrate-report.json --fail-on error --drift-budget 40
