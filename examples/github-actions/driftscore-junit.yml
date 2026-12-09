@@ -40,7 +40,7 @@ jobs:
       # Calendar pin. Same version as action.yml image-tag. Do not use @latest on a gate.
       - name: Drift gate
         run: |
-          npx @vibgrate/cli@2026.1204.1 scan \
+          npx @vibgrate/cli@2026.1209.1 scan \
             --format sarif \
             --out vibgrate.sarif \
             --junit vibgrate.junit.xml \

@@ -1,6 +1,6 @@
 {
   "name": "@vibgrate/cli",
-  "version": "2026.1204.1",
+  "version": "2026.1209.1",
   "description": "Vibgrate CLI scans your manifests — never your source — and scores drift (DriftScore) and exposure (RiskScore) separately. Free, offline, in about a minute.",
   "//mcpName": "Official MCP registry ownership proof: the registry fetches the published npm package and requires this field to match the com.vibgrate/ai-context server entry (see docs/marketing/mcp-registry/README.md). Must ship in the published @vibgrate/cli package.json.",
   "mcpName": "com.vibgrate/ai-context",
@@ -116,12 +116,18 @@
     "tsx": "^4.23.13",
     "vitest": "^5.0.1"
   },
-  "//overrides": "cross-spawn 7.0.6 is GHSA-ghv9-86vm-4v8m, fixed in 7.1.0, inside ^7.0.5 and ^7.0.6. proxy-addr 2.0.7 is GHSA-jqcg-44mw-7w3h, fixed in 2.0.8, inside express ^2.0.7. @hono/node-server 1.19.14 is GHSA-frvp-7c67-39w9, GHSA-jpvv-r467-5p4w, and GHSA-rmxm-3fg6-px4f. The SDK declares ^1.19.9 || ^2.0.5. 2.1.6 is inside the second range and OSV reports nothing on it. The direct optional tar range is ^8.1.0. npm does not apply a pnpm override when this package is installed from the registry.",
+  "//overrides": "cross-spawn 7.0.6 is GHSA-ghv9-86vm-4v8m, fixed in 7.1.0, and 7.1.0 is GHSA-w3gc-668g-rf8f, fixed in 7.1.1. Both pins stay inside ^7.0.5 and ^7.0.6. OSV reports nothing on 7.1.1. proxy-addr 2.0.7 is GHSA-jqcg-44mw-7w3h, fixed in 2.0.8, inside express ^2.0.7. @hono/node-server 1.19.14 is GHSA-frvp-7c67-39w9, GHSA-jpvv-r467-5p4w, and GHSA-rmxm-3fg6-px4f. The SDK declares ^1.19.9 || ^2.0.5. 2.1.6 is inside the second range and OSV reports nothing on it. fast-uri 3.1.3 is inside ajv ^3.0.1; 3.1.9 is the 3.x release OSV reports nothing on. ip-address 10.2.0 is inside express-rate-limit ^10.2.0; 10.7.4 is inside that range and OSV reports nothing on it. zod 4.4.3 is GHSA-mrhx-c7xc-m3w5, fixed in 4.6.6, inside the SDK range ^3.25 || ^4.0. The pin is scoped to the SDK so the peer stays on that parent. body-parser 2.3.0 is GHSA-27r3-jxmh-p828, fixed in 2.4.0, inside express ^2.2.1. fast-xml-parser 5.10.1 is the direct range ^5.10.1; 5.12.1 is inside it and OSV reports nothing on it. The direct optional tar range is ^8.1.0. npm does not apply a pnpm override when this package is installed from the registry.",
   "pnpm": {
     "overrides": {
-      "cross-spawn@7.0.6": "7.1.0",
+      "cross-spawn@7.0.6": "7.1.1",
+      "cross-spawn@7.1.0": "7.1.1",
       "proxy-addr@2.0.7": "2.0.8",
-      "@modelcontextprotocol/sdk>@hono/node-server": "2.1.6"
+      "@modelcontextprotocol/sdk>@hono/node-server": "2.1.6",
+      "fast-uri@3.1.3": "3.1.9",
+      "ip-address@10.2.0": "10.7.4",
+      "@modelcontextprotocol/sdk>zod": "4.6.6",
+      "body-parser@2.3.0": "2.4.0",
+      "fast-xml-parser@5.10.1": "5.12.1"
     }
   },
   "engines": {

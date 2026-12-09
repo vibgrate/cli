@@ -3,8 +3,8 @@
 class Vg < Formula
   desc "Deterministic, no-API-key code graph for AI assistants (vg)"
   homepage "https://vibgrate.com"
-  url "https://registry.npmjs.org/@vibgrate/cli/-/cli-2026.1204.1.tgz"
-  sha256 "5d07c90fe2a67547fce76af8c3b08f8fc5deef5f6609e7c0795df52ce01fe923"
+  url "https://registry.npmjs.org/@vibgrate/cli/-/cli-2026.1014.1.tgz"
+  sha256 "65a8f8267b9b97a981d7d49183984dfceb1289378217c180de57b6d027d5ae20"
   license "Apache-2.0"
   depends_on "node"
 
