@@ -274,9 +274,9 @@ describe('sbom export: multi-project lockfile merge', () => {
         },
       }),
     );
-    const scan = artifact([project('tools', 'tools', 'elixir', [])]);
+    const scan = artifact([project('tools', 'tools', 'haskell', [])]);
     const graph = collectLockfileGraph(scan, root);
-    const warning = 'Ecosystem unknown for elixir project "tools"; package "poison@5.0.0" is recorded as npm.';
+    const warning = 'Ecosystem unknown for haskell project "tools"; package "poison@5.0.0" is recorded as npm.';
     const cdx = toCycloneDx(scan, graph) as {
       components: Array<{ purl: string; properties: Array<{ name: string; value: string }> }>;
     };
