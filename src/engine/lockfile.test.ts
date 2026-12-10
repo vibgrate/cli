@@ -1284,6 +1284,96 @@ describe('fullDependencyGraph — dart (pubspec.lock)', () => {
   });
 });
 
+describe('fullDependencyGraph — elixir (mix.lock)', () => {
+  const hex = (app: string, version: string, pkg = app): string =>
+    `  "${app}": {:hex, :${pkg}, "${version}", "${'a'.repeat(64)}", [:mix], [], "hexpm", "${'b'.repeat(64)}"},`;
+  const lock = (...entries: string[]): string => ['%{', ...entries, '}', ''].join('\n');
+  const GIT = '  "my_dep": {:git, "https://example.com/my_dep.git", "0123456789abcdef0123456789abcdef01234567", [tag: "0.1.0"]},';
+
+  it('lists Hex entries under the hex ecosystem by package, with no edges, and leaves git entries out', () => {
+    write(
+      'mix.lock',
+      lock(
+        hex('jason', '1.4.4'),
+        GIT,
+        // `{:poison_alias, "~> 3.0", hex: :poison}` is locked under its app name; the component is the Hex package.
+        hex('poison_alias', '3.1.0', 'poison'),
+        '  "plug": {:hex, :plug, "1.16.1", "hash", [:mix], [{:mime, "~> 1.0 or ~> 2.0", [hex: :mime, repo: "hexpm", optional: false]}], "hexpm", "hash"},',
+      ),
+    );
+    expect(fullDependencyGraph(root)).toEqual({
+      components: [
+        { package: 'jason', version: '1.4.4' },
+        { package: 'plug', version: '1.16.1' },
+        { package: 'poison', version: '3.1.0' },
+      ],
+      edges: undefined,
+      rootDependsOn: [],
+      ecosystem: 'hex',
+    });
+  });
+
+  it('reads older entry shapes, several entries on one line, a comment, CRLF and a BOM', () => {
+    write(
+      'mix.lock',
+      [
+        '\uFEFF# written by hand',
+        '%{"cowboy": {:hex, :cowboy, "1.0.4", "hash", [:rebar, :make], [{:cowlib, "~> 1.0.0", [hex: :cowlib, optional: false]}]},',
+        '  "ranch": {:hex, :ranch, "1.2.1"}, "telemetry": {:hex, :telemetry, "1.2.1", "hash", [:rebar3], []}}',
+        '',
+      ].join('\r\n'),
+    );
+    expect(fullDependencyTree(root)).toEqual([
+      { package: 'cowboy', version: '1.0.4' },
+      { package: 'ranch', version: '1.2.1' },
+      { package: 'telemetry', version: '1.2.1' },
+    ]);
+  });
+
+  it('returns undefined for an empty lock and for one with only git entries', () => {
+    write('mix.lock', '%{\n}\n');
+    expect(fullDependencyGraph(root)).toBeUndefined();
+    write('mix.lock', lock(GIT));
+    expect(fullDependencyGraph(root)).toBeUndefined();
+  });
+
+  it('is read after every other lockfile', () => {
+    write('mix.lock', lock(hex('jason', '1.4.4')));
+    write('pubspec.lock', ['packages:', '  meta:', '    source: hosted', '    version: "1.11.0"', ''].join('\n'));
+    expect(fullDependencyGraph(root)?.ecosystem).toBe('dart');
+  });
+
+  it.each([
+    ['an escaped quote and a # inside strings', lock(hex('jason', '1.4.4'), '  "my_dep": {:git, "https://example.com/my_dep.git#x", "0123", [branch: "fix\\"#{x}"]},')],
+    ['=> keys and a nested map', '%{"jason" => {:hex, :jason, "1.4.4", "hash", [:mix], [], "hexpm", "hash"}, "x": %{a: [1, -2, 3.5, true, nil, :ok?]}}\n'],
+    ['an empty map', '%{}'],
+  ])('accepts %s', (_label, body) => {
+    write('mix.lock', body);
+    expect(() => fullDependencyGraph(root)).not.toThrow();
+  });
+
+  it.each([
+    ['an empty file', ''],
+    ['only whitespace and a comment', '\n# nothing here\n'],
+    ['a cut inside a string', '%{\n  "jason": {:hex, :jason, "1.4'],
+    ['a cut after a whole entry', `%{\n${hex('jason', '1.4.4')}\n`],
+    ['a list closed with a brace', '%{\n  "jason": {:hex, :jason, "1.4.4", "hash", [:mix}, [], "hexpm", "hash"},\n}\n'],
+    ['text after the map', `${lock(hex('jason', '1.4.4'))}%{}\n`],
+    ['a JSON object', '{"jason": {"version": "1.4.4"}}'],
+    ['merge-conflict markers', lock('<<<<<<< HEAD', hex('jason', '1.4.4'), '=======', hex('jason', '1.4.3'), '>>>>>>> main')],
+  ])('throws LockfileParseError on %s', (_label, body) => {
+    write('mix.lock', body);
+    expect(() => fullDependencyGraph(root)).toThrow(LockfileParseError);
+    expect(() => fullDependencyGraph(root)).toThrow(/mix\.lock: lockfile is truncated or invalid mix\.lock\./);
+  });
+
+  it('discover fails a truncated mix.lock before returning source files', () => {
+    write('mix.lock', '%{\n  "jason": {:hex, :jason, "1.4');
+    write('app.ex', 'defmodule App do\nend\n');
+    expect(() => discover({ root })).toThrow(LockfileParseError);
+  });
+});
+
 describe('lockfileVersion — java (gradle.lockfile)', () => {
   const LOCKFILE = [
     '# This is a comment, never a match',

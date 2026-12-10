@@ -5,11 +5,15 @@ import { fetchHexVersionsBulk } from './hex-cache.js';
 import { gt, minVersion, validRange } from 'semver';
 import type { ProjectScan, DependencyRow, DepSection, DetectedFramework, ProjectReference } from '../types.js';
 import { readTextFile, pathExists, FileCache } from '../utils/fs.js';
+import { assertLockfileText, LockfileParseError, rethrowLockfileParseError } from '../utils/lockfile-parse.js';
 import type { PackageVersionManifest } from '../package-version-manifest.js';
 import * as path from 'node:path';
 
 interface ElixirDependency {
+  /** Hex package: the `hex:` option when the tuple sets one, otherwise the app name. */
   name: string;
+  /** App name, the tuple's first atom. It is the dependency's key in mix.lock. */
+  app: string;
   version: string;
   /** True when every `only:` environment is `:dev` or `:test`. */
   isDev: boolean;
@@ -365,6 +369,7 @@ function readQuotedOption(content: string, start: number): { value: string | nul
 /**
  * Read one `{:name, "version", keyword: value, ...}` tuple.
  * `git:`, `github:`, `path:`, and `in_umbrella:` tuples are not Hex deps.
+ * `hex: :package` names the Hex package when it differs from the app name.
  * `path:` and `in_umbrella: true` are kept as local project links.
  * The first double-quoted string is the version requirement.
  */
@@ -376,6 +381,7 @@ function parseDepTuple(name: string, inner: string): { hex: ElixirDependency | n
   let optional = false;
   let inUmbrella = false;
   let pathValue: string | null = null;
+  let hexName: string | null = null;
 
   while (i < inner.length) {
     const sigilEnd = skipSigil(inner, i);
@@ -431,6 +437,11 @@ function parseDepTuple(name: string, inner: string): { hex: ElixirDependency | n
           const flag = parseOptionalFlag(inner, valueAt);
           optional = flag.optional;
           i = flag.end;
+        } else if (ident === 'hex') {
+          // `{:app, "~> 1.0", hex: :package}` installs Hex package `package` as app `app`.
+          const atom = readAtom(inner, skipWsComments(inner, valueAt));
+          if (atom && hexName === null) hexName = atom.name;
+          i = skipValue(inner, valueAt);
         } else {
           i = skipValue(inner, valueAt);
         }
@@ -456,7 +467,7 @@ function parseDepTuple(name: string, inner: string): { hex: ElixirDependency | n
   else if (pathValue) local = { name, kind: 'path', path: pathValue };
 
   if (skip || version === null || version === '') return { hex: null, local };
-  return { hex: { name, version, isDev, optional }, local };
+  return { hex: { name: hexName ?? name, app: name, version, isDev, optional }, local };
 }
 
 function parseDepTuples(content: string): { deps: ElixirDependency[]; localDeps: LocalProjectDep[] } {
@@ -500,8 +511,26 @@ function parseDepTuples(content: string): { deps: ElixirDependency[]; localDeps:
   return { deps, localDeps };
 }
 
+/**
+ * Hex package names a mix.exs declares, the same rows the Elixir scanner
+ * reports. `git:`, `github:`, `path:`, and `in_umbrella:` tuples are left
+ * out because they are not Hex packages. Sorted and unique.
+ */
+export function mixExsHexDependencyNames(content: string): string[] {
+  const names = new Set(parseDepTuples(content).deps.map((dep) => dep.name));
+  return [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /** `apps_path: "..."` from an umbrella mix.exs. Absent when the key is omitted. */
 function readAppsPath(content: string): string | undefined {
+  return readProjectStringOption(content, 'apps_path');
+}
+
+/**
+ * A project option written `key: "..."` in mix.exs. Absent when the key is
+ * omitted or its value is not a string literal.
+ */
+function readProjectStringOption(content: string, key: string): string | undefined {
   let i = 0;
   while (i < content.length) {
     const sigilEnd = skipSigil(content, i);
@@ -522,8 +551,8 @@ function readAppsPath(content: string): string | undefined {
       i = skipCharlist(content, i);
       continue;
     }
-    if (content.startsWith('apps_path', i) && !isIdentChar(content[i - 1])) {
-      const after = i + 'apps_path'.length;
+    if (content.startsWith(key, i) && !isIdentChar(content[i - 1])) {
+      const after = i + key.length;
       if (!isIdentChar(content[after])) {
         const colonAt = skipWsComments(content, after);
         if (content[colonAt] === ':') {
@@ -634,6 +663,8 @@ async function parseMixExs(filePath: string, cache?: FileCache): Promise<{
   deps: ElixirDependency[];
   localDeps: LocalProjectDep[];
   appsPath?: string;
+  /** `lockfile:` from the project keyword list, relative to the mix.exs directory. */
+  lockfile?: string;
 }> {
   const content = cache
     ? await cache.readTextFile(filePath)
@@ -642,34 +673,58 @@ async function parseMixExs(filePath: string, cache?: FileCache): Promise<{
   const elixirMatch = content.match(/elixir:\s*"([^"]+)"/);
   const elixirVersion = elixirMatch?.[1];
   const { deps, localDeps } = parseDepTuples(content);
-  return { elixirVersion, deps, localDeps, appsPath: readAppsPath(content) };
+  return {
+    elixirVersion,
+    deps,
+    localDeps,
+    appsPath: readAppsPath(content),
+    lockfile: readProjectStringOption(content, 'lockfile'),
+  };
 }
 
 /**
- * Parse mix.lock to get exact resolved versions.
+ * Parse mix.lock to get exact resolved versions. A missing file has no pins.
+ * A truncated or invalid file throws {@link LockfileParseError}, the same as
+ * every other lockfile.
  */
 async function parseMixLock(filePath: string, cache?: FileCache): Promise<Map<string, string>> {
   const resolved = new Map<string, string>();
-  
+
+  let content: string;
   try {
-    const content = cache 
+    content = cache
       ? await cache.readTextFile(filePath)
       : await readTextFile(filePath);
-    
-    // mix.lock format: "package_name": {:hex, :package_name, "1.0.0", ...}
-    const lockRegex = /"(\w+)":\s*\{\s*:hex\s*,\s*:\w+\s*,\s*"([^"]+)"/g;
-    let match: RegExpExecArray | null;
-
-    while ((match = lockRegex.exec(content)) !== null) {
-      const name = match[1];
-      const version = match[2];
-      resolved.set(name, version);
-    }
-  } catch {
-    // Lock file doesn't exist or is invalid
+  } catch (err) {
+    rethrowLockfileParseError(err);
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return resolved;
+    throw new LockfileParseError(filePath, 'unreadable');
   }
-  
+  assertLockfileText(filePath, content, 'mix.lock');
+
+  // mix.lock format: "package_name": {:hex, :package_name, "1.0.0", ...}
+  const lockRegex = /"(\w+)":\s*\{\s*:hex\s*,\s*:\w+\s*,\s*"([^"]+)"/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = lockRegex.exec(content)) !== null) {
+    const name = match[1];
+    const version = match[2];
+    resolved.set(name, version);
+  }
+
   return resolved;
+}
+
+/**
+ * The lock Mix reads for a project: the `lockfile:` path from mix.exs when it
+ * is set (an umbrella app's `"../../mix.lock"`), otherwise `mix.lock` beside
+ * mix.exs. A `lockfile:` path outside the scan root is not read, so those
+ * rows keep their declared requirements.
+ */
+function mixLockPathFor(projectPath: string, lockfile: string | undefined, rootDir: string): string | undefined {
+  if (!lockfile) return `${projectPath}/mix.lock`;
+  const target = path.resolve(projectPath, lockfile);
+  return isWithinRoot(target, rootDir) ? target : undefined;
 }
 
 /**
@@ -710,13 +765,15 @@ function calculateDrift(
 }
 
 /**
- * Scan a directory for Elixir projects.
+ * Scan a directory for Elixir projects. `rootDir` bounds a `lockfile:` path
+ * from mix.exs; it defaults to the project directory.
  */
 export async function scanElixir(
   projectPath: string,
   cache?: FileCache,
   manifest?: PackageVersionManifest,
   offline = false,
+  rootDir: string = projectPath,
 ): Promise<ProjectScan | null> {
   const mixExsPath = `${projectPath}/mix.exs`;
   
@@ -729,14 +786,15 @@ export async function scanElixir(
     return null;
   }
 
-  const { elixirVersion: declaredElixirVersion, deps } = await parseMixExs(mixExsPath, cache);
+  const { elixirVersion: declaredElixirVersion, deps, lockfile } = await parseMixExs(mixExsPath, cache);
   // mix.exs stays the winner; `.tool-versions` is only the fallback.
   const elixirVersion = declaredElixirVersion
     ?? await elixirRuntimeFromToolVersions(path.dirname(mixExsPath), cache);
 
-  // Read mix.lock for exact versions
-  const mixLockPath = `${projectPath}/mix.lock`;
-  const resolvedVersions = await parseMixLock(mixLockPath, cache);
+  // Read mix.lock for exact versions. An umbrella app names the shared lock
+  // with `lockfile: "../../mix.lock"`.
+  const mixLockPath = mixLockPathFor(projectPath, lockfile, rootDir);
+  const resolvedVersions = mixLockPath ? await parseMixLock(mixLockPath, cache) : new Map<string, string>();
 
   // Hex lookups and drift buckets stay on production rows, including
   // optional ones. Development rows are still emitted. `only:` dev wins
@@ -749,7 +807,8 @@ export async function scanElixir(
   const buckets = { current: 0, oneBehind: 0, twoPlusBehind: 0, unknown: 0 };
 
   for (const dep of deps) {
-    const resolvedVersion = resolvedVersions.get(dep.name) || null;
+    // mix.lock is keyed by app name; a `hex:` rename changes only the package.
+    const resolvedVersion = resolvedVersions.get(dep.app) || null;
     let section: DepSection = 'dependencies';
     if (dep.isDev) section = 'devDependencies';
     else if (dep.optional) section = 'optionalDependencies';
@@ -860,7 +919,7 @@ export async function scanElixirProjects(
   for (const [dir] of projectDirs) {
     try {
       const parsed = await parseMixExs(path.join(dir, 'mix.exs'), cache);
-      const scan = await scanElixir(dir, cache, manifest, offline);
+      const scan = await scanElixir(dir, cache, manifest, offline, rootDir);
       if (scan) {
         // Report the repo-relative directory, not the basename: the project
         // dedupe in run-scan keys on path, so a basename here makes the same
@@ -876,6 +935,8 @@ export async function scanElixirProjects(
         });
       }
     } catch (error) {
+      // A truncated or invalid mix.lock fails the scan, like any other lockfile.
+      rethrowLockfileParseError(error);
       // Skip projects that fail to scan
       console.error(`Error scanning Elixir project at ${dir}:`, error);
     }

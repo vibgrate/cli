@@ -26,7 +26,8 @@ export type LockfileKind =
   | 'yarn.lock'
   | 'go.sum'
   | 'gradle.lockfile'
-  | 'Gemfile.lock';
+  | 'Gemfile.lock'
+  | 'mix.lock';
 
 const KIND_BY_BASENAME: Readonly<Record<string, LockfileKind>> = {
   'package-lock.json': 'JSON',
@@ -46,6 +47,7 @@ const KIND_BY_BASENAME: Readonly<Record<string, LockfileKind>> = {
   'go.work.sum': 'go.sum',
   'gradle.lockfile': 'gradle.lockfile',
   'gemfile.lock': 'Gemfile.lock',
+  'mix.lock': 'mix.lock',
 };
 
 /** Kind we know how to syntax-check, or undefined for lockfiles we do not parse. */
@@ -129,6 +131,9 @@ export function assertLockfileText(filePath: string, text: string, kind: Lockfil
       return;
     case 'Gemfile.lock':
       assertGemfile(filePath, text);
+      return;
+    case 'mix.lock':
+      assertMixLock(filePath, text);
       return;
     default: {
       const _exhaustive: never = kind;
@@ -232,6 +237,66 @@ function assertGemfile(filePath: string, text: string): void {
       throw new LockfileParseError(filePath, 'Gemfile.lock');
     }
   }
+}
+
+function assertMixLock(filePath: string, text: string): void {
+  if (!isWholeMixLock(stripBom(text))) throw new LockfileParseError(filePath, 'mix.lock');
+}
+
+/** Outside a string, Mix writes atoms, keyword keys, numbers, and separators. */
+const MIX_LOCK_BARE = /[A-Za-z0-9_:,.+\-?!@]/;
+
+/**
+ * `mix.lock` is one Elixir map literal: `%{`, a `"app": {...},` line per
+ * dependency, and `}`. Strings must close, `%{`, `{` and `[` must close in
+ * order, and only whitespace or a `#` comment may follow the map, so a file
+ * cut anywhere leaves something open. Outside strings only the characters
+ * Mix writes are accepted, which also rejects a merge-conflict marker
+ * (`<<<<<<<`, `=======`, `>>>>>>>`).
+ */
+function isWholeMixLock(text: string): boolean {
+  const closers: string[] = [];
+  let opened = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '#') {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+      continue;
+    }
+    if (/\s/.test(ch)) continue;
+    // Only whitespace and comments may follow the map.
+    if (opened && closers.length === 0) return false;
+    if (ch === '%' && text[i + 1] === '{') {
+      closers.push('}');
+      opened = true;
+      i++;
+    } else if (!opened) {
+      return false;
+    } else if (ch === '"') {
+      i = closingQuote(text, i);
+      if (i === -1) return false;
+    } else if (ch === '{') {
+      closers.push('}');
+    } else if (ch === '[') {
+      closers.push(']');
+    } else if (ch === '}' || ch === ']') {
+      if (closers.pop() !== ch) return false;
+    } else if (ch === '=' && text[i + 1] === '>') {
+      i++;
+    } else if (!MIX_LOCK_BARE.test(ch)) {
+      return false;
+    }
+  }
+  return opened && closers.length === 0;
+}
+
+/** Index of the quote that closes the string opening at `start`, or -1 when it never closes. */
+function closingQuote(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') return i;
+  }
+  return -1;
 }
 
 function unbalancedQuotes(line: string): boolean {

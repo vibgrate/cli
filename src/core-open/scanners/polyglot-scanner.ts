@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { readJsonFile, readTextFile } from '../utils/fs.js';
 import type { DependencyRow, ProjectScan, ProjectType } from '../types.js';
 import type { DirEntry, FileCache } from '../utils/fs.js';
+import { mixExsHexDependencyNames } from './elixir-scanner.js';
 
 const TOP_25_LANGUAGES: readonly ProjectType[] = [
   'node',
@@ -169,7 +170,9 @@ async function parseDepsByManifest(manifestPath: string, cache?: FileCache): Pro
   if (filename === 'go.mod') return parseLineDependencies(text, /^\s*require\s+([^\s]+)\s+(.+)$/).map((dep) => makeDep(dep));
   if (filename === 'Cargo.toml') return parseLineDependencies(text, /^\s*([A-Za-z0-9_\-]+)\s*=\s*['"{]/).map((dep) => makeDep(dep));
   if (filename === 'pubspec.yaml') return parseLineDependencies(text, /^\s{2,}([A-Za-z0-9_\-]+):\s*.+$/).map((dep) => makeDep(dep));
-  if (filename === 'mix.exs') return parseLineDependencies(text, /\{\s*:([a-zA-Z0-9_]+),/).map((dep) => makeDep(dep));
+  // Hex rows only, as the Elixir scanner reads them: a `git:`, `path:` or
+  // `in_umbrella:` tuple is not a Hex package.
+  if (filename === 'mix.exs') return mixExsHexDependencyNames(text).map((dep) => makeDep(dep));
   if (filename === 'cpanfile') return parseLineDependencies(text, /^\s*requires\s+['"]([^'"]+)['"]/).map((dep) => makeDep(dep));
   if (filename === 'build.sbt') return parseLineDependencies(text, /"([A-Za-z0-9_.\-]+)"\s*%{1,2}\s*"([A-Za-z0-9_.\-]+)"/, 2).map((dep) => makeDep(dep));
 
