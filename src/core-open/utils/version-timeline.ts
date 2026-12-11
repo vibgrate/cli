@@ -35,8 +35,11 @@ import { resolveMavenProperty, seedMavenProjectProperties } from './maven-proper
  * here and are honestly absent rather than fabricated.
  */
 
-/** Bumps the cache key when the on-disk cache shape changes. */
-const CACHE_SCHEMA = 3;
+/**
+ * Bumps the cache key when the on-disk cache shape changes, or when a reader fix
+ * means an older cache at the same HEAD is missing entries (4: mix.lock).
+ */
+const CACHE_SCHEMA = 4;
 const CACHE_FILENAME = 'version-timeline.json';
 
 /** A single point at which a package's resolved version changed. */
@@ -380,10 +383,15 @@ export function parsePubspecLock(content: string): Map<string, string> {
   return out;
 }
 
-/** Parse an Elixir `mix.lock` (`"name" => {:hex, :name, "version", ...}`). */
+/**
+ * Parse an Elixir `mix.lock`. Mix writes each key as a quoted atom with a colon
+ * (`"plug": {:hex, :plug, "1.16.1", ...}`); the older `"plug" => {...}` form is
+ * read too. Entries are keyed by the lock key, the dependency's name in
+ * `mix.exs`. Only `:hex` entries are read; `:git` and other SCMs are skipped.
+ */
 export function parseMixLock(content: string): Map<string, string> {
   const out = new Map<string, string>();
-  const re = /"([^"]+)"\s*=>\s*\{:hex,\s*:\w+,\s*"([^"]+)"/g;
+  const re = /"([^"]+)"\s*(?::|=>)\s*\{\s*:hex\s*,\s*:\w+\s*,\s*"([^"]+)"/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(content)) !== null) considerVersion(out, m[1]!, m[2]!);
   return out;

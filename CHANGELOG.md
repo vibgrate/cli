@@ -88,6 +88,8 @@ backward compatible.
 
 - **`vg scan --vulns` JSON keeps one finding when CVE, GHSA, and OSV ids are aliases.** Linked ids, including a chain through a third id, collapse to one group. The group id is the lowest CVE in the group, or the lowest advisory id when there is no CVE. A single advisory keeps its own id. Alias lists are sorted, and the same tree with the same `--package-manifest` writes the same group on every run. SARIF still writes one result per advisory id.
 
+- **`vg why`, `vg bisect` and `vg scan --vulns` attribution read the version history of Hex packages.** `mix.lock` is read the way Mix writes it, `"plug": {:hex, :plug, "1.16.1", ...}`, and the older `"plug" => {...}` form is still read. Before, the Hex history was always empty (#745).
+
 ### Changed
 
 - **The CLI requires Node.js 24 or later.** Node.js 22 is no longer supported.
