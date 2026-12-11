@@ -429,6 +429,12 @@ describe.skipIf(!HAS_GIT)('mix.lock history in vg bisect and vg why', () => {
     ]);
   });
 
+  it('vg why words a miss like vg bisect, not as an npm lockfile', async () => {
+    const { stderr } = await capture(() => run(registerWhy, ['why', 'left_pad', '-C', dir]));
+    expect(stderr).toContain('no git history found for this package (lockfile). It may not be a resolved');
+    expect(stderr).not.toContain('npm');
+  });
+
   it('rebuilds a cache written before mix.lock was read, at the same HEAD', async () => {
     // A build from before this fix cached the repo at this HEAD with no hex timeline.
     const cacheDir = path.join(dir, '.vibgrate');

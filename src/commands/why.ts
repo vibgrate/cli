@@ -56,8 +56,8 @@ export function registerWhy(program: Command): void {
 
       info(`${c.cyan('vg why')} ${c.bold(pkg)}`);
       if (!pt || pt.changes.length === 0) {
-        info(c.dim('  no git history found for this package (npm lockfile). It may not be an npm dependency,'));
-        info(c.dim('  or the lockfile predates its introduction.'));
+        info(c.dim('  no git history found for this package (lockfile). It may not be a resolved'));
+        info(c.dim('  dependency in a supported ecosystem, or the lockfile predates its introduction.'));
       } else {
         for (let i = 0; i < pt.changes.length; i++) {
           const ch = pt.changes[i];
