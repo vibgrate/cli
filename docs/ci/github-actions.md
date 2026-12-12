@@ -202,6 +202,8 @@ npx @vibgrate/cli scan --format sarif --out vibgrate-results.sarif --fail-on err
 
 `--junit <file>` writes a second, deterministic JUnit report beside the SARIF or JSON artifact. GitHub's code scanning still wants SARIF (above). Systems that ingest JUnit — GitLab test reports, Azure DevOps, Jenkins — publish this file. It does not change the exit code: a gate failure is still exit `2` ([Exit Codes](../../DOCS.md#exit-codes)), and the XML is on disk when the step fails.
 
+For the GitHub Action, `junit` maps to `--junit`; leave it empty to skip the report. Its path must be inside the repository. An older scanner image prints a notice and does not write the JUnit report.
+
 ```bash
 npx @vibgrate/cli scan --format sarif --out vibgrate-results.sarif --junit vibgrate.junit.xml --fail-on error --drift-budget 40
 ```
