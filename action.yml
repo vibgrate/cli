@@ -212,7 +212,7 @@ runs:
           fi
           extra+=(--baseline "${INPUT_BASELINE}")
         fi
-        if [ -n "${INPUT_JUNIT}" ]; then
+        if [ -n "${INPUT_JUNIT:-}" ]; then
           case "${INPUT_JUNIT}" in
             /*|..|../*|*/../*)
               echo "::error::junit must be a path inside the repository (got '${INPUT_JUNIT}')."
@@ -236,7 +236,7 @@ runs:
         else
           echo "::notice::image ${INPUT_TAG} predates --summary-out; the drift-score outputs will be empty. Use a newer image-tag to get them."
         fi
-        if [ -n "${INPUT_JUNIT}" ]; then
+        if [ -n "${INPUT_JUNIT:-}" ]; then
           if grep -q -- '--junit' <<<"${help_text}"; then
             extra+=(--junit "${INPUT_JUNIT}")
           else
