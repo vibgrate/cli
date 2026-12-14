@@ -694,9 +694,13 @@ export function parseGradleBuild(
   }
 
   // Parse platform/BOM dependencies
-  const platformRegex = /\b(?:implementation|api)\s*(?:\(?\s*)?platform\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const platformRegex = new RegExp(
+    `\\b(${GRADLE_CONFIG_NAMES})\\s*(?:\\(?\\s*)?(?:platform|enforcedPlatform)\\s*\\(\\s*['"]([^'"]+)['"]\\s*\\)`,
+    'g',
+  );
   while ((match = platformRegex.exec(content)) !== null) {
-    pushGradleCoord(events, match.index, match[1]!, 'platform', variables);
+    const configuration = isGradleTestConfiguration(match[1]!) ? match[1]! : 'platform';
+    pushGradleCoord(events, match.index, match[2]!, configuration, variables);
   }
 
   pushGradleMapDeps(events, content, variables);

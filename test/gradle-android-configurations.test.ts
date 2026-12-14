@@ -93,6 +93,82 @@ describe('Gradle Android and Kotlin configurations', () => {
     );
   });
 
+  it('keeps platform dependencies in their declaring configuration for both DSLs', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-gradle-platform-'));
+    const groovyDir = path.join(root, 'groovy');
+    const kotlinDir = path.join(root, 'kotlin');
+    fs.mkdirSync(groovyDir);
+    fs.mkdirSync(kotlinDir);
+    fs.writeFileSync(
+      path.join(groovyDir, 'build.gradle'),
+      `dependencies {
+  testImplementation platform('com.example:groovy-test-platform:1.0')
+  compileOnly platform('com.example:groovy-compile-platform:2.0')
+  implementation enforcedPlatform('com.example:groovy-enforced-platform:3.0')
+  testImplementation enforcedPlatform('com.example:groovy-test-enforced-platform:4.0')
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(kotlinDir, 'build.gradle.kts'),
+      `dependencies {
+  testImplementation(platform("com.example:kotlin-test-platform:1.0"))
+  compileOnly(platform("com.example:kotlin-compile-platform:2.0"))
+  implementation(enforcedPlatform("com.example:kotlin-enforced-platform:3.0"))
+  testImplementation(enforcedPlatform("com.example:kotlin-test-enforced-platform:4.0"))
+}
+`,
+    );
+
+    for (const [name, dir] of [['groovy', groovyDir], ['kotlin', kotlinDir]] as const) {
+      const buildFile = path.join(dir, name === 'groovy' ? 'build.gradle' : 'build.gradle.kts');
+      const parsed = parseGradleBuild(fs.readFileSync(buildFile, 'utf8'), buildFile);
+      expect(
+        parsed.dependencies
+          .map((dep) => [dep.artifactId, dep.configuration])
+          .sort((a, b) => (a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0)),
+      ).toEqual(
+        name === 'groovy'
+          ? [
+              ['groovy-compile-platform', 'platform'],
+              ['groovy-enforced-platform', 'platform'],
+              ['groovy-test-enforced-platform', 'testImplementation'],
+              ['groovy-test-platform', 'testImplementation'],
+            ]
+          : [
+              ['kotlin-compile-platform', 'platform'],
+              ['kotlin-enforced-platform', 'platform'],
+              ['kotlin-test-enforced-platform', 'testImplementation'],
+              ['kotlin-test-platform', 'testImplementation'],
+            ],
+      );
+    }
+
+    const projects = await scanJavaProjects(root, offlineMavenCache());
+    expect(projects).toHaveLength(2);
+    for (const project of projects) {
+      expect(
+        project.dependencies
+          .map((dep) => [dep.package, dep.currentSpec, dep.section])
+          .sort((a, b) => (a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0)),
+      ).toEqual(
+        project.name === 'groovy'
+          ? [
+              ['com.example:groovy-compile-platform', '2.0', 'dependencies'],
+              ['com.example:groovy-enforced-platform', '3.0', 'dependencies'],
+              ['com.example:groovy-test-enforced-platform', '4.0', 'devDependencies'],
+              ['com.example:groovy-test-platform', '1.0', 'devDependencies'],
+            ]
+          : [
+              ['com.example:kotlin-compile-platform', '2.0', 'dependencies'],
+              ['com.example:kotlin-enforced-platform', '3.0', 'dependencies'],
+              ['com.example:kotlin-test-enforced-platform', '4.0', 'devDependencies'],
+              ['com.example:kotlin-test-platform', '1.0', 'devDependencies'],
+            ],
+      );
+    }
+  });
+
   it('reads the same configurations from a version catalog and ignores embedded names', () => {
     const catalog = parseGradleVersionCatalog(`
 [versions]
