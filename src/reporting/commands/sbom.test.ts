@@ -482,6 +482,7 @@ describe('sbom helpers', () => {
     expect(purlFor('php', 'monolog/monolog', '3.5.0')).toBe('pkg:composer/monolog/monolog@3.5.0');
     expect(purlFor('dotnet', 'Newtonsoft.Json', '13.0.3')).toBe('pkg:nuget/Newtonsoft.Json@13.0.3');
     expect(purlFor('dart', 'http', '1.2.0')).toBe('pkg:pub/http@1.2.0');
+    expect(purlFor('hex', 'jason', '1.4.4')).toBe('pkg:hex/jason@1.4.4');
   });
 
   it('warns when a Maven component has no group and still writes the purl without a namespace', () => {

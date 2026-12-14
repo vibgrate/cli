@@ -404,7 +404,8 @@ export function fullDependencyGraph(root: string): LockfileGraph | undefined {
     componentsOnly(gemfileLockTree(root), 'ruby') ??
     composerLockGraph(root) ??
     packagesLockGraph(root) ??
-    componentsOnly(pubspecLockTree(root), 'dart')
+    componentsOnly(pubspecLockTree(root), 'dart') ??
+    componentsOnly(mixLockTree(root), 'hex')
   );
 }
 
@@ -1225,6 +1226,34 @@ function pubspecLockTree(root: string): LockfileComponent[] | undefined {
     else version = value;
   }
   flush();
+  return out.size ? sortComponents(out) : undefined;
+}
+
+/**
+ * A `mix.lock` Hex entry, `"app": {:hex, :package, "version", ...}`. The
+ * key is the app name; the first atom is the Hex package.
+ */
+const MIX_LOCK_HEX_ENTRY = /"\w+":\s*\{\s*:hex\s*,\s*:(\w+)\s*,\s*"([^"]+)"/g;
+
+/**
+ * `mix.lock` — Mix writes one `"app": {...}` entry per locked dependency. A
+ * `:hex` entry is a Hex package and becomes a component named by that
+ * package, the name the Elixir scanner reports (it reads `hex:` renames), so
+ * a dependency the scan declared at that version stays one direct row. The
+ * key is not used: a renamed dependency's key is an app name, not a package
+ * on Hex. `:git` entries are not
+ * registry packages, and `path:` and `in_umbrella:` dependencies are never
+ * written to the file. The requirement list inside an entry is not read as
+ * edges. A truncated or invalid file throws {@link LockfileParseError} from
+ * `readCheckedText`.
+ */
+function mixLockTree(root: string): LockfileComponent[] | undefined {
+  const text = readCheckedText(root, 'mix.lock');
+  if (text === undefined) return undefined;
+  const out = new Map<string, LockfileComponent>();
+  for (const entry of text.matchAll(MIX_LOCK_HEX_ENTRY)) {
+    rememberComponent(out, { package: entry[1]!, version: entry[2]! });
+  }
   return out.size ? sortComponents(out) : undefined;
 }
 

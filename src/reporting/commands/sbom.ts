@@ -81,6 +81,7 @@ const PROJECT_ECOSYSTEM: Partial<Record<ProjectScan['type'], Ecosystem>> = {
   dotnet: 'dotnet',
   swift: 'swift',
   dart: 'dart',
+  elixir: 'hex',
 };
 
 /** `ProjectScan.type` → the purl-scheme ecosystem for its dependencies. */
@@ -154,7 +155,7 @@ function isConcreteVersion(spec: string): boolean {
  * space or a non-ASCII name into a string that still starts with `pkg:`, so
  * "looks like a purl" is not the check — the type has to be one of these.
  */
-const KNOWN_PURL_TYPES = new Set(['npm', 'pypi', 'cargo', 'golang', 'maven', 'gem', 'composer', 'nuget', 'swift', 'pub']);
+const KNOWN_PURL_TYPES = new Set(['npm', 'pypi', 'cargo', 'golang', 'maven', 'gem', 'composer', 'nuget', 'swift', 'pub', 'hex']);
 
 /**
  * A path segment we are willing to call a purl name. `encodeURIComponent`
@@ -213,6 +214,8 @@ function purlPath(ecosystem: Ecosystem, name: string): string | null {
       return `pkg:swift/${name.split('/').map(encodeURIComponent).join('/')}`;
     case 'dart':
       return `pkg:pub/${encodeURIComponent(name)}`;
+    case 'hex':
+      return `pkg:hex/${encodeURIComponent(name)}`;
     default:
       // An ecosystem this function does not know is not npm. Falling through
       // to `pkg:npm/...` would report a registry the scan did not detect.

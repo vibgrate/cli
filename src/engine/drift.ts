@@ -20,8 +20,11 @@ function readProjectText(file: string): string {
  * Full DriftScore/CVE/EOL governance is the Vibgrate platform (the funnel).
  */
 
-/** Supported dependency ecosystems (manifest + lockfile). Extend this list to widen coverage. */
-export const ECOSYSTEMS = ['npm', 'pypi', 'go', 'rust', 'ruby', 'php', 'dotnet', 'swift', 'dart', 'java'] as const;
+/**
+ * Supported dependency ecosystems (manifest + lockfile). Extend this list to widen coverage.
+ * `hex` is read from `mix.lock` by `vg sbom export`; drift has no `mix.exs` reader yet, so its count is 0.
+ */
+export const ECOSYSTEMS = ['npm', 'pypi', 'go', 'rust', 'ruby', 'php', 'dotnet', 'swift', 'dart', 'java', 'hex'] as const;
 export type Ecosystem = (typeof ECOSYSTEMS)[number];
 
 export interface DepRecord {
