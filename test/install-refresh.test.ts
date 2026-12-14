@@ -123,6 +123,19 @@ describe('refreshInstalledInstructions', () => {
     expect(installedContentVersion(fs.readFileSync(mdc, 'utf8'))).toBe(INSTALL_CONTENT_VERSION);
   });
 
+  it('keeps the client already named in a shared AGENTS.md block', () => {
+    const file = path.join(root, 'AGENTS.md');
+    const stale = nudgeMarkdown(true, 'codex').replace(/vg:v\d+/, 'vg:v3');
+    fs.writeFileSync(file, `# Project\n\n${stale}\n`);
+    const refreshed = refreshInstalledInstructions(root, false);
+    expect(refreshed.some((row) => row.file === 'AGENTS.md')).toBe(true);
+    const after = fs.readFileSync(file, 'utf8');
+    expect(after).toContain('--client=codex');
+    expect(after).not.toContain('--client=grok');
+    expect(after).toContain('searching files directly is fine');
+    expect(installedContentVersion(after)).toBe(INSTALL_CONTENT_VERSION);
+  });
+
   it('the reference skill copy in-repo matches the generated template version', () => {
     const reference = fs.readFileSync(path.join(__dirname, '..', 'skills', 'vg', 'SKILL.md'), 'utf8');
     expect(installedContentVersion(reference)).toBe(INSTALL_CONTENT_VERSION);

@@ -151,7 +151,7 @@ describe('OpenTofu .tofu files', () => {
   it('treats .tf and .tofu as Terraform manifests', () => {
     expect(isTerraformManifest('versions.tf')).toBe(true);
     expect(isTerraformManifest('versions.tofu')).toBe(true);
-    expect(isTerraformManifest('main.tf.json')).toBe(false);
+    expect(isTerraformManifest('main.tf.json')).toBe(true);
     expect(isTerraformManifest('readme.md')).toBe(false);
   });
 

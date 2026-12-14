@@ -219,7 +219,7 @@ async function autoPush(
   const originalSize = JSON.stringify(artifact).length;
   const compressedSize = body.length;
   const ratio = ((1 - compressedSize / originalSize) * 100).toFixed(0);
-  console.log(chalk.dim(`Uploading to ${host}... (${(compressedSize / 1024).toFixed(0)} KB, ${ratio}% smaller)`));
+  console.log(`Uploading scan results to ${parsed.scheme}://${host} (${(compressedSize / 1024).toFixed(0)} KB, ${ratio}% smaller)`);
 
   try {
     // Auto-retries against the workspace's pinned region on a 409 REGION_MISMATCH.
@@ -536,7 +536,12 @@ export const scanCommand = new Command('scan')
     const wantIac = Boolean(opts.iac || opts.full);
 
     const hasDsn = !!resolveDsn(opts.dsn);
-    let willPush = !opts.offline && (opts.push || hasDsn);
+    // A stored login or VIBGRATE_DSN is not permission to upload. Upload only
+    // when this command was asked to: `--push`, or `push: true` in the project
+    // config. `--offline` still refuses the network.
+    const projectConfigForPush = await loadConfig(rootDir);
+    const configPush = projectConfigForPush.push === true;
+    let willPush = !opts.offline && (opts.push === true || configPush);
 
     // `--no-local-artifacts` arrives from commander as `localArtifacts === false`
     // (the negation flag's camelCase key), so normalise it once here. Reading
@@ -821,7 +826,7 @@ export const scanCommand = new Command('scan')
           if (a.published?.status === 'published') {
             return {
               outcome: 'ok' as const,
-              detail: `${started} · map published ${a.published.gitRef} · ${a.published.nodeCount} nodes`,
+              detail: `${started} · map loaded in the local daemon (${a.published.gitRef}, ${a.published.nodeCount} nodes)`,
             };
           }
           return { outcome: 'ok' as const, detail: started };
@@ -1220,6 +1225,11 @@ export const scanCommand = new Command('scan')
     // server-side); it never delays exit codes or blocks the push.
     if (willPush && hasDsn && builtGraph) {
       await attachReachability(artifact, rootDir, scanOpts, builtGraph);
+    }
+
+    if (willPush && artifact.projects.length === 0) {
+      console.error(chalk.yellow('No projects found. Nothing was uploaded.'));
+      willPush = false;
     }
 
     if (willPush) {

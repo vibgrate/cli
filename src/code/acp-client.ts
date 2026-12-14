@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { ActivityAggregator, summarizeChanges, type ActivitySnapshot } from './activity-aggregator.js';
+import { ThinkingAggregator, THINKING_SEAL_TYPES } from './thinking-aggregator.js';
 import type { AgentEvent, AgentMetrics, AgentResult, AgentStop } from './agent.js';
 import { findMatchingRule, ruleLabel, type ApprovalRule } from './approvals.js';
 import { unifiedDiff } from './diff.js';
@@ -558,10 +559,19 @@ export class AcpSession {
     const wallStart = wallClock();
     const sink = turnOpts.onEvent ?? (() => {});
     const activity = new ActivityAggregator();
+    const thinking = new ThinkingAggregator();
     const emitActivity = (snap: ActivitySnapshot | null): void => {
       if (snap) sink({ type: 'activity', ...snap });
     };
+    const emitThinking = (snap: ReturnType<ThinkingAggregator['seal']>): void => {
+      if (snap) sink({ type: 'thinking', ...snap });
+    };
     const emit = (e: AgentEvent): void => {
+      if (e.type === 'thinking') {
+        emitThinking(thinking.observe(e.text));
+        return;
+      }
+      if (THINKING_SEAL_TYPES.has(e.type)) emitThinking(thinking.seal());
       if (e.type === 'assistant' && e.text.trim()) emitActivity(activity.seal());
       activity.observe(e);
       sink(e);
@@ -658,7 +668,8 @@ export class AcpSession {
       if (restoreMode) await restoreMode();
     }
 
-    // Terminal frames in the native order: last activity line, Changes card, metrics.
+    // Terminal frames in the native order: last thinking pause, activity line, Changes card, metrics.
+    emitThinking(thinking.seal());
     emitActivity(activity.seal());
     if (turn.changes.length) {
       const card = summarizeChanges(turn.changes);

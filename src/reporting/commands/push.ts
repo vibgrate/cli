@@ -128,6 +128,11 @@ export const pushCommand = new Command('push')
     // current directory, same as `vg scan`) raise/lower the default upload
     // caps (see DOCS.md § Database Schema).
     const artifact = document as unknown as ScanArtifact;
+    if (!Array.isArray(artifact.projects) || artifact.projects.length === 0) {
+      console.error(chalk.yellow('No projects in this scan. Nothing was uploaded.'));
+      if (opts.strict) process.exit(1);
+      return;
+    }
     const config = await loadConfig(process.cwd());
     const databaseSchemaCaps = config.scanners !== false ? config.scanners?.databaseSchema : undefined;
     const { body, contentEncoding } = await prepareCompressedUpload(artifact, { databaseSchemaCaps });
@@ -148,7 +153,7 @@ export const pushCommand = new Command('push')
     const originalSize = JSON.stringify(artifact).length;
     const compressedSize = body.length;
     const ratio = ((1 - compressedSize / originalSize) * 100).toFixed(0);
-    console.log(chalk.dim(`Uploading to ${host}... (${(compressedSize / 1024).toFixed(0)} KB, ${ratio}% smaller)`));
+    console.log(`Uploading scan results to ${parsed.scheme}://${host} (${(compressedSize / 1024).toFixed(0)} KB, ${ratio}% smaller)`);
 
     try {
       // Auto-retries against the workspace's pinned region on a 409 REGION_MISMATCH.

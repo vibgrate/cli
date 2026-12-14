@@ -4,7 +4,7 @@
 import { fetchTerraformVersionsBulk } from './terraform-cache.js';
 import { gt, minVersion, validRange } from 'semver';
 import type { ProjectScan, DependencyRow } from '../types.js';
-import { readTextFile, pathExists, FileCache } from '../utils/fs.js';
+import { readTextFile, pathExists, stripBom, FileCache } from '../utils/fs.js';
 import type { PackageVersionManifest } from '../package-version-manifest.js';
 import * as path from 'node:path';
 import { parseHclBlocks, parseHclAttributes, hclStringAttribute } from './hcl-blocks.js';
@@ -221,7 +221,9 @@ async function parseTerraformFile(filePath: string, cache?: FileCache): Promise<
     ? await cache.readTextFile(filePath)
     : await readTextFile(filePath);
 
-  return extractTerraformRequirements(content);
+  return isTerraformJsonFile(filePath)
+    ? extractTerraformJsonRequirements(content)
+    : extractTerraformRequirements(content);
 }
 
 /**
@@ -307,6 +309,123 @@ export function extractTerraformRequirements(content: string): {
 }
 
 /**
+ * Extract the same requirements from a Terraform JSON configuration
+ * (`*.tf.json`, `*.tofu.json`).
+ *
+ * JSON syntax nests the same blocks as objects: `terraform` holds
+ * `required_version` and `required_providers`, and `provider` and `module`
+ * are keyed by their label. Any block can also be written as an array of
+ * objects, and a `"//"` property is a comment. Only string values are read,
+ * as in the HCL walk, and the per-file rules are the same: the legacy
+ * shorthand and a standalone `provider` pin defer to an entry already seen.
+ *
+ * A leading byte-order mark is ignored. A file that is not valid JSON, or
+ * whose root is not an object, contributes nothing. It is skipped rather
+ * than thrown, so the other files in the directory are still read and no
+ * stack trace reaches the scan output.
+ *
+ * Exported for tests.
+ */
+export function extractTerraformJsonRequirements(content: string): {
+  terraformVersion?: string;
+  providers: TerraformProvider[];
+  modules: TerraformModule[];
+} {
+  const providers: TerraformProvider[] = [];
+  const modules: TerraformModule[] = [];
+  let terraformVersion: string | undefined;
+
+  let root: unknown;
+  try {
+    root = JSON.parse(stripBom(content));
+  } catch {
+    return { providers, modules };
+  }
+  if (!isJsonObject(root)) return { providers, modules };
+
+  for (const [blockType, value] of Object.entries(root)) {
+    if (blockType === 'terraform') {
+      for (const body of jsonBlockBodies(value)) {
+        terraformVersion ??= jsonString(body.required_version);
+
+        for (const required of jsonBlockBodies(body.required_providers)) {
+          for (const [localName, entry] of Object.entries(required)) {
+            if (localName === '//') continue;
+            if (isJsonObject(entry)) {
+              // Modern form: `"<localName>": { "source": "…", "version": "…" }`.
+              const source = jsonString(entry.source);
+              if (!source) continue;
+              providers.push({ source, version: jsonString(entry.version) });
+              continue;
+            }
+
+            // Legacy version-only shorthand: `"<localName>": "~> 2.0"`.
+            const version = jsonString(entry);
+            if (!version) continue;
+            const source = `hashicorp/${localName}`;
+            if (providers.some((p) => p.source === source)) continue;
+            providers.push({ source, version });
+          }
+        }
+      }
+      continue;
+    }
+
+    // Legacy standalone provider pin: "provider": { "aws": { "version": "~> 3.0" } }
+    if (blockType === 'provider') {
+      for (const [name, body] of jsonLabelledBlocks(value)) {
+        const version = jsonString(body.version);
+        if (!version) continue;
+        if (providers.some((p) => p.source.endsWith(`/${name}`))) continue;
+        providers.push({ source: `hashicorp/${name}`, version });
+      }
+      continue;
+    }
+
+    if (blockType === 'module') {
+      for (const [, body] of jsonLabelledBlocks(value)) {
+        const source = jsonString(body.source);
+        if (!source) continue;
+        // Same rule as the HCL walk: only registry addresses are drift rows.
+        if (classifyTerraformModuleSource(source) !== 'registry') continue;
+        modules.push({ source, version: jsonString(body.version) });
+      }
+    }
+  }
+
+  return { terraformVersion, providers, modules };
+}
+
+type JsonObject = Record<string, unknown>;
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function jsonString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+/** A block body, or each body of a block written as an array of objects. */
+function jsonBlockBodies(value: unknown): JsonObject[] {
+  if (Array.isArray(value)) return value.filter(isJsonObject);
+  return isJsonObject(value) ? [value] : [];
+}
+
+/**
+ * `"<type>": { "<label>": { … } }`. The label object and each body can also
+ * be arrays of objects. A `"//"` key is a comment, not a label.
+ */
+function* jsonLabelledBlocks(value: unknown): Generator<[string, JsonObject]> {
+  for (const labels of jsonBlockBodies(value)) {
+    for (const [label, body] of Object.entries(labels)) {
+      if (label === '//') continue;
+      for (const block of jsonBlockBodies(body)) yield [label, block];
+    }
+  }
+}
+
+/**
  * Parse .terraform.lock.hcl to get exact versions.
  */
 async function parseTerraformLock(filePath: string, cache?: FileCache): Promise<Map<string, string>> {
@@ -378,16 +497,25 @@ function calculateDrift(
 
 /**
  * Check if a file is a Terraform or OpenTofu configuration file.
- * `.tofu` is included so a directory that has only those files is a project.
+ * `.tofu` is included so a directory that has only those files is a project,
+ * and so are the JSON forms `.tf.json` and `.tofu.json`.
  */
 export function isTerraformManifest(fileName: string): boolean {
-  return fileName.endsWith('.tf') || fileName.endsWith('.tofu');
+  return fileName.endsWith('.tf')
+    || fileName.endsWith('.tofu')
+    || isTerraformJsonFile(fileName);
+}
+
+/** `.tf.json` and `.tofu.json` hold Terraform JSON syntax, not HCL. */
+function isTerraformJsonFile(fileName: string): boolean {
+  return fileName.endsWith('.tf.json') || fileName.endsWith('.tofu.json');
 }
 
 /**
  * Root filenames checked when the scan has no file index. `.tofu` is the
  * OpenTofu extension (1.8+). `terraform.tf` is where provider requirements
- * usually live when they are not in `versions.tf`.
+ * usually live when they are not in `versions.tf`. Each name is also checked
+ * in its JSON form.
  */
 const TERRAFORM_FALLBACK_FILES = [
   'main.tf',
@@ -402,28 +530,55 @@ const TERRAFORM_FALLBACK_FILES = [
   'providers.tofu',
   'terraform.tf',
   'terraform.tofu',
+  'main.tf.json',
+  'main.tofu.json',
+  'variables.tf.json',
+  'variables.tofu.json',
+  'outputs.tf.json',
+  'outputs.tofu.json',
+  'versions.tf.json',
+  'versions.tofu.json',
+  'providers.tf.json',
+  'providers.tofu.json',
+  'terraform.tf.json',
+  'terraform.tofu.json',
 ] as const;
 
 /**
  * OpenTofu reads `x.tofu` and ignores `x.tf` when both are in the same
- * directory. Drop the shadowed `.tf` path so its providers, modules, and
- * `required_version` are not recorded. A `.tf` file in another directory,
- * or with a different stem, stays.
+ * directory, and reads `x.tofu.json` and ignores `x.tf.json` the same way.
+ * The pairs do not cross: `x.tofu` does not hide `x.tf.json`, and
+ * `x.tofu.json` does not hide `x.tf`. Drop the shadowed path so its
+ * providers, modules, and `required_version` are not recorded. A file in
+ * another directory, or with a different stem, stays.
  */
+const TOFU_ALTERNATIVES: ReadonlyArray<readonly [tfExt: string, tofuExt: string]> = [
+  ['.tf', '.tofu'],
+  ['.tf.json', '.tofu.json'],
+];
+
 function withoutShadowedTfFiles(files: string[]): string[] {
-  const tofuStems = new Set<string>();
-  for (const file of files) {
-    const base = path.basename(file);
-    if (path.extname(base) !== '.tofu') continue;
-    tofuStems.add(path.join(path.dirname(file), base.slice(0, -'.tofu'.length)));
-  }
-  if (tofuStems.size === 0) return files;
+  const present = new Set(files);
   return files.filter((file) => {
-    const base = path.basename(file);
-    if (path.extname(base) !== '.tf') return true;
-    const stem = path.join(path.dirname(file), base.slice(0, -'.tf'.length));
-    return !tofuStems.has(stem);
+    for (const [tfExt, tofuExt] of TOFU_ALTERNATIVES) {
+      if (!file.endsWith(tfExt)) continue;
+      return !present.has(file.slice(0, -tfExt.length) + tofuExt);
+    }
+    return true;
   });
+}
+
+/**
+ * HCL files first, then JSON files, each group in the order given. Where a
+ * directory declares the same provider source or `required_version` in both
+ * syntaxes, the HCL value is the one kept, whatever order the walk found
+ * the files in.
+ */
+function hclBeforeJson(files: string[]): string[] {
+  return [
+    ...files.filter((file) => !isTerraformJsonFile(file)),
+    ...files.filter((file) => isTerraformJsonFile(file)),
+  ];
 }
 
 /**
@@ -435,7 +590,8 @@ export async function scanTerraform(
   manifest?: PackageVersionManifest,
   offline = false,
 ): Promise<ProjectScan | null> {
-  // `.tf` and OpenTofu `.tofu`. A same-stem `.tofu` replaces its `.tf`.
+  // `.tf` and OpenTofu `.tofu`, and their JSON forms. A same-stem `.tofu`
+  // replaces its `.tf`, and a same-stem `.tofu.json` its `.tf.json`.
   const tfFiles: string[] = [];
 
   if (cache) {
@@ -454,12 +610,12 @@ export async function scanTerraform(
     return null;
   }
 
-  // Parse all .tf files and aggregate
+  // Parse all files and aggregate
   let terraformVersion: string | undefined;
   const allProviders: TerraformProvider[] = [];
   const allModules: TerraformModule[] = [];
 
-  for (const tfFile of tfFiles) {
+  for (const tfFile of hclBeforeJson(tfFiles)) {
     const { terraformVersion: tfVer, providers, modules } = await parseTerraformFile(tfFile, cache);
     
     if (tfVer && !terraformVersion) {

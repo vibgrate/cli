@@ -17,6 +17,9 @@
  *
  * Additive by design: raw tool events still flow, so older hosts and debug
  * views keep working. Pure and deterministic (no clock, no I/O).
+ *
+ * Reasoning pauses are a sibling aggregator (`thinking-aggregator.ts`): they
+ * must not inflate activity line counts.
  */
 
 import { countDiffStats, unifiedDiff } from './diff.js';

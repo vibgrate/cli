@@ -8,6 +8,7 @@ import {
   detectServeLaunch,
   installAssistant,
   isAssistantInstalled,
+  refreshInstalledInstructions,
   uninstallAssistant,
   writeNavigationConfig,
 } from '../install/registry.js';
@@ -59,11 +60,27 @@ export function registerInstall(program: Command): void {
     .option('--min-evidence <n>', 'with --learn: occurrences before a non-loop pattern becomes a rule', '2')
     .option('--learn-target <file>', 'with --learn: instructions file to write (default: the assistant’s own — CLAUDE.local.md, AGENTS.md, GEMINI.md …)')
     .option('--all-projects', 'with --learn: scan sessions from every project, not just this repo')
-    .action(async function (this: Command, tools: string[], opts: { all?: boolean; detect?: boolean; list?: boolean; hook?: boolean; hooks?: boolean; compress?: string | boolean; compressScope?: string; login?: boolean; learn?: boolean; apply?: boolean; since?: string; minEvidence?: string; learnTarget?: string; allProjects?: boolean }) {
+    .option('--refresh', 'rewrite installed assistant instruction blocks that are behind the current guidance. Does not install new assistants.')
+    .action(async function (this: Command, tools: string[], opts: { all?: boolean; detect?: boolean; list?: boolean; hook?: boolean; hooks?: boolean; compress?: string | boolean; compressScope?: string; login?: boolean; learn?: boolean; apply?: boolean; since?: string; minEvidence?: string; learnTarget?: string; allProjects?: boolean; refresh?: boolean }) {
       const global = readGlobal(this);
       const root = rootOf(global);
       if (opts.compressScope !== undefined && opts.compressScope !== 'project' && opts.compressScope !== 'user') {
         throw usageError(`--compress-scope must be project or user (got ${JSON.stringify(opts.compressScope)})`);
+      }
+
+      if (opts.refresh) {
+        const graphForRefresh = loadGraph(root, global.graph);
+        const refreshFiles = graphForRefresh ? graphForRefresh.nodes.filter((n) => n.kind === 'file').length : 0;
+        const refreshSmall = graphForRefresh !== null && refreshFiles > 0 && refreshFiles < SMALL_REPO_FILES;
+        const refreshed = refreshInstalledInstructions(root, refreshSmall);
+        if (global.json) {
+          json({ refreshed });
+        } else if (refreshed.length === 0) {
+          info('Assistant instructions are already current.');
+        } else {
+          for (const row of refreshed) info(`Refreshed ${row.file} (v${row.from} → v${row.to}).`);
+        }
+        return;
       }
 
       const detected = opts.detect ? detectAssistants(root) : [];

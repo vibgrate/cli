@@ -16,6 +16,7 @@ export async function scanSecurityPosture(rootDir: string, cache?: FileCache): P
     lockfilePresent: false,
     multipleLockfileTypes: false,
     gitignoreCoversEnv: false,
+    envFilePresent: false,
     gitignoreCoversNodeModules: false,
     envFilesTracked: false,
     lockfileTypes: [],
@@ -60,9 +61,11 @@ export async function scanSecurityPosture(rootDir: string, cache?: FileCache): P
     } catch { /* skip */ }
   }
 
-  // Check if .env files exist (at root only — not recursive to avoid scanning too deep)
+  // Check if .env files exist (at root only — not recursive to avoid scanning too deep).
+  // A gitignore rule is not itself an env file: the check is only meaningful when one exists.
   for (const envFile of ['.env', '.env.local', '.env.development', '.env.production']) {
     if (await _pathExists(path.join(rootDir, envFile))) {
+      result.envFilePresent = true;
       // If .gitignore doesn't cover .env files, they're potentially tracked
       if (!result.gitignoreCoversEnv) {
         result.envFilesTracked = true;

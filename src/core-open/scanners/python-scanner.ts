@@ -972,6 +972,28 @@ function tomlBodiesForHeader(content: string, header: string): string[] {
 }
 
 /**
+ * A TOML string value: basic (`"..."`) or literal (`'...'`), either one
+ * triple-quoted too. Each of the four alternatives captures the text between
+ * its quotes, so a match fills exactly one of four consecutive groups.
+ */
+const TOML_STRING = String.raw`"""([\s\S]+?)"""|'''([\s\S]+?)'''|"([^"]+)"|'([^']+)'`;
+
+/** The value of the TOML_STRING alternative that matched, starting at group `first`. */
+function tomlStringGroup(match: RegExpMatchArray, first: number): string | undefined {
+  for (let group = first; group < first + 4; group++) {
+    if (match[group] !== undefined) return match[group];
+  }
+  return undefined;
+}
+
+const PYPROJECT_NAME = new RegExp(String.raw`^\s*name\s*=\s*(?:${TOML_STRING})`, 'm');
+const PYPROJECT_REQUIRES_PYTHON = new RegExp(String.raw`^\s*requires-python\s*=\s*(?:${TOML_STRING})`, 'm');
+// Groups: 1 = key, 2-5 = `name = "version"`, 6-9 = `{ version = "..." }`.
+const POETRY_DEPENDENCY_ROW = new RegExp(
+  String.raw`^\s*([A-Za-z0-9][-A-Za-z0-9_.]*)\s*=\s*(?:${TOML_STRING}|{.*?version\s*=\s*(?:${TOML_STRING}).*?})`,
+);
+
+/**
  * Poetry `name = "version"` and `name = { version = "..." }` rows.
  * The `python` key is never a package. On the main dependencies table it
  * records the project Python version. On a dev table it is ignored, so a
@@ -986,20 +1008,22 @@ function appendPoetryDependencyTable(
   dev: boolean,
 ): void {
   for (const line of body.split('\n')) {
-    const kv = line.match(/^\s*([A-Za-z0-9][-A-Za-z0-9_.]*)\s*=\s*(?:"([^"]+)"|{.*?version\s*=\s*"([^"]+)".*?})/);
+    const kv = line.match(POETRY_DEPENDENCY_ROW);
     if (!kv) continue;
     const name = kv[1]!;
+    const quoted = tomlStringGroup(kv, 2);
+    const inline = tomlStringGroup(kv, 6);
     if (name.toLowerCase() === 'python') {
-      if (!dev) result.pythonVersion = kv[2] ?? kv[3] ?? undefined;
+      if (!dev) result.pythonVersion = quoted ?? inline;
       continue;
     }
-    const ver = kv[2] ?? kv[3] ?? '';
+    const ver = quoted ?? inline ?? '';
     const normalisedName = name.toLowerCase().replace(/[_.]+/g, '-');
     const spec = ver ? `==${ver}` : '';
     // Quoted specs stay required. `optional = true` is read only from an
     // inline table on `[tool.poetry.dependencies]`
     // (`psycopg = { version = "^3.1", optional = true }`).
-    const optional = !dev && kv[3] !== undefined && poetryInlineOptional(line);
+    const optional = !dev && inline !== undefined && poetryInlineOptional(line);
     rows.push({
       name,
       spec,
@@ -1029,22 +1053,21 @@ function parsePyprojectToml(content: string): PyProjectToml {
   const rows: PythonDependency[] = [];
 
   // Extract project name
-  const nameMatch = content.match(/^\s*name\s*=\s*"([^"]+)"/m);
-  if (nameMatch) result.projectName = nameMatch[1];
+  const nameMatch = content.match(PYPROJECT_NAME);
+  if (nameMatch) result.projectName = tomlStringGroup(nameMatch, 1);
 
   // Extract requires-python
-  const pyVerMatch = content.match(/^\s*requires-python\s*=\s*"([^"]+)"/m);
-  if (pyVerMatch) result.pythonVersion = pyVerMatch[1];
+  const pyVerMatch = content.match(PYPROJECT_REQUIRES_PYTHON);
+  if (pyVerMatch) result.pythonVersion = tomlStringGroup(pyVerMatch, 1);
 
   // Parse [project] dependencies = [...]
   const depsBlockMatch = content.match(/^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m);
   if (depsBlockMatch) {
-    const block = depsBlockMatch[1]!;
-    // Each line is a quoted string
-    const lineRegex = /"([^"]+)"/g;
-    let m: RegExpExecArray | null;
-    while ((m = lineRegex.exec(block)) !== null) {
-      const dep = parseRequirementLine(m[1]!);
+    // Requirement strings in either quote style, as in the extras tables.
+    const requirements: string[] = [];
+    collectQuotedStrings(depsBlockMatch[1]!, requirements);
+    for (const requirement of requirements) {
+      const dep = parseRequirementLine(requirement);
       if (dep) rows.push(dep);
     }
   }
@@ -1151,6 +1174,52 @@ function splitRequirementList(line: string): string[] {
   return parts;
 }
 
+/**
+ * PEP 508 marker variables. setuptools splits a one-line extras value at `;`,
+ * so `bar;python_version<"4"` leaves the marker as a part of its own.
+ */
+const PEP508_MARKER_PART =
+  /^(?:python_(?:full_)?version|os_name|sys_platform|platform_(?:release|system|version|machine|python_implementation)|implementation_(?:name|version)|extra)\b/;
+
+/**
+ * Requirement strings from the body of a `setup.cfg` `[options.extras_require]`
+ * section, read the way setuptools reads it. A `name = value` line starts an
+ * extra and a more deeply indented line continues it. A value that spans lines
+ * holds one requirement per line, and a one-line value holds `;`-separated
+ * requirements. Full-line comments are skipped. Extra names are not packages.
+ */
+function setupCfgExtrasRequirements(body: string): string[] {
+  const values: string[][] = [];
+  let current: string[] | null = null;
+  let keyIndent = 0;
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (current && indent > keyIndent) {
+      current.push(trimmed);
+      continue;
+    }
+    current = null;
+    const delimiter = trimmed.search(/[=:]/);
+    if (delimiter <= 0) continue;
+    keyIndent = indent;
+    current = [trimmed.slice(delimiter + 1).trim()];
+    values.push(current);
+  }
+  const requirements: string[] = [];
+  for (const parts of values) {
+    const items = parts.length > 1 ? parts : parts[0]!.split(';');
+    for (const item of items) {
+      const requirement = item.trim();
+      if (!requirement || requirement.startsWith('#')) continue;
+      if (parts.length === 1 && PEP508_MARKER_PART.test(requirement)) continue;
+      requirements.push(requirement);
+    }
+  }
+  return requirements;
+}
+
 function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersion?: string; name?: string } {
   const result: { deps: PythonDependency[]; pythonVersion?: string; name?: string } = { deps: [] };
 
@@ -1179,6 +1248,19 @@ function parseSetupCfg(content: string): { deps: PythonDependency[]; pythonVersi
           const dep = parseRequirementLine(requirement);
           if (dep) result.deps.push(dep);
         }
+      }
+    }
+  }
+
+  // [options.extras_require]. Every extra is optional. A name that
+  // install_requires also lists stays a production row with that spec.
+  const extrasSection = content.match(/\[options\.extras_require\]([\s\S]*?)(?=\n\s*\[|\n*$)/);
+  if (extrasSection) {
+    const production = new Set(result.deps.map((dep) => dep.normalisedName));
+    for (const requirement of setupCfgExtrasRequirements(extrasSection[1]!)) {
+      const dep = parseRequirementLine(requirement);
+      if (dep && !production.has(dep.normalisedName)) {
+        result.deps.push({ ...dep, section: 'optionalDependencies' });
       }
     }
   }

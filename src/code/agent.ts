@@ -22,6 +22,7 @@
 
 import { buildCodeContext } from './context.js';
 import { ActivityAggregator, summarizeChanges, type ActivitySnapshot, type ChangesSummary } from './activity-aggregator.js';
+import { ThinkingAggregator, THINKING_SEAL_TYPES } from './thinking-aggregator.js';
 import { loadRoleMap } from '../engine/haile/role-preference.js';
 import { rankQuestion, type SanitizedRank } from '../engine/relevance-provider.js';
 import { loadTopicTags } from '../engine/relevance-enrich.js';
@@ -150,8 +151,11 @@ export type AgentEvent =
   /**
    * Reasoning text from a thinking model, streamed on its own channel so a host
    * can render it as a collapsed trace. Never part of the answer.
+   * v6 hosts: `group` is the pause id (update in place); `final` closes it;
+   * `fullText` is the whole pause. `text` remains the delta so v5 hosts that
+   * concatenate keep working.
    */
-  | { type: 'thinking'; text: string }
+  | { type: 'thinking'; text: string; group?: number; final?: boolean; fullText?: string }
   | { type: 'verify'; command: string; passed: boolean }
   | { type: 'ladder'; ok: boolean; summary: string }
   | { type: 'session-graph'; reparsed: number; dirty: number }
@@ -483,10 +487,19 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   // aggregator additionally folds tool work into one line per burst. Prose
   // closes the open burst first, so the line lands above the text it precedes.
   const activity = new ActivityAggregator();
+  const thinking = new ThinkingAggregator();
   const emitActivity = (snap: ActivitySnapshot | null): void => {
     if (snap) sink({ type: 'activity', ...snap });
   };
+  const emitThinking = (snap: ReturnType<ThinkingAggregator['seal']>): void => {
+    if (snap) sink({ type: 'thinking', ...snap });
+  };
   const onEvent = (e: AgentEvent): void => {
+    if (e.type === 'thinking') {
+      emitThinking(thinking.observe(e.text));
+      return;
+    }
+    if (THINKING_SEAL_TYPES.has(e.type)) emitThinking(thinking.seal());
     if (e.type === 'assistant' && e.text.trim()) emitActivity(activity.seal());
     activity.observe(e);
     sink(e);
@@ -916,8 +929,9 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
       usedCapsule: !!capsule,
       provider: { id: providerInfo.id, model: providerInfo.model },
     });
-    // Close the last activity line, then the Changes card (only when files
-    // changed — a Q&A turn has no card), then metrics: hosts render in order.
+    // Close the last thinking pause and activity line, then the Changes card
+    // (only when files changed — a Q&A turn has no card), then metrics.
+    emitThinking(thinking.seal());
     emitActivity(activity.seal());
     if (changes.length) {
       const card = summarizeChanges(changes);

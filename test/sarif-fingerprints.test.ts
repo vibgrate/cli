@@ -223,7 +223,7 @@ describe('vg scan SARIF partial fingerprints', () => {
     };
     const doc = formatSarif(artifact([finding], '2026-01-01T00:00:00.000Z')) as SarifDoc;
     expect(doc.runs[0]?.results[0]?.partialFingerprints).toEqual({
-      'vg/finding-id/v1': '82efba63199c173114225d3195aa15aa',
+      'vg/finding-id/v1': '9b1ed2480dfad27ae52276a736248efe',
     });
     expect(doc.runs[0]?.results[0]?.message.text).toBe(finding.message);
   });

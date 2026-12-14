@@ -18,6 +18,14 @@ function formatBillable(value: number): string {
   return String(Number(value.toFixed(2)));
 }
 
+/** `.env ✔` only when an env file exists and gitignore covers it. No file → no check. */
+function envFileMark(sec: { envFilePresent?: boolean; envFilesTracked?: boolean; gitignoreCoversEnv?: boolean }): string | null {
+  const present = sec.envFilePresent === true || sec.envFilesTracked === true;
+  if (!present) return null;
+  if (sec.envFilesTracked || !sec.gitignoreCoversEnv) return chalk.red('.env ✖');
+  return chalk.green('.env ✔');
+}
+
 export interface FormatTextOptions {
   /**
    * True when the scan ran without a Vibgrate workspace DSN (the free, local
@@ -632,7 +640,8 @@ function formatExtended(ext: ExtendedScanResults): string[] {
     lines.push(chalk.bold.underline('  Security Posture'));
     const checks: string[] = [];
     checks.push(sec.lockfilePresent ? chalk.green('Lockfile ✔') : chalk.red('Lockfile ✖'));
-    checks.push(sec.gitignoreCoversEnv ? chalk.green('.env ✔') : chalk.red('.env ✖'));
+    const envMark = envFileMark(sec);
+    if (envMark) checks.push(envMark);
     checks.push(sec.gitignoreCoversNodeModules ? chalk.green('node_modules ✔') : chalk.yellow('node_modules ✖'));
     if (sec.multipleLockfileTypes) checks.push(chalk.yellow('Multiple lockfiles ⚠'));
     if (sec.envFilesTracked) checks.push(chalk.red('Env files tracked ✖'));

@@ -81,6 +81,35 @@ describe('extractManifests', () => {
     expect(out.deps).toBe(2);
   });
 
+  it('extracts an .fsproj as its own project with language fs', () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-manifest-'));
+    write(
+      dir,
+      'src/App/App.fsproj',
+      `<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Serilog" Version="4.0.1" />
+  </ItemGroup>
+</Project>`,
+    );
+    write(
+      dir,
+      'src/Lib/Lib.csproj',
+      `<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Dapper" Version="2.1.35" />
+  </ItemGroup>
+</Project>`,
+    );
+    const out = extractManifests(dir);
+    const pkgs = out.nodes.filter((n) => n.kind === 'package');
+    expect(pkgs.map((n) => n.name).sort()).toEqual(['App', 'Lib']);
+    expect(pkgs.find((n) => n.name === 'App')?.lang).toBe('fs');
+    expect(pkgs.find((n) => n.name === 'Lib')?.lang).toBe('csharp');
+    expect(out.deps).toBe(3);
+  });
+
   it('extracts a pyproject.toml, preferring PEP 621 [project] over [tool.poetry]', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-manifest-'));
     write(

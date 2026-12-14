@@ -98,6 +98,15 @@ describe('scanSecurityPosture', () => {
     await fs.writeFile(path.join(tempDir, '.gitignore'), '.env\nnode_modules');
     const result = await scanSecurityPosture(tempDir);
     expect(result.gitignoreCoversEnv).toBe(true);
+    expect(result.envFilePresent).toBe(false);
+  });
+
+  it('records an env file only when one exists', async () => {
+    await fs.writeFile(path.join(tempDir, '.gitignore'), '.env\n');
+    await fs.writeFile(path.join(tempDir, '.env'), 'TOKEN=1\n');
+    const result = await scanSecurityPosture(tempDir);
+    expect(result.envFilePresent).toBe(true);
+    expect(result.envFilesTracked).toBe(false);
   });
 
   it('detects .env* glob pattern', async () => {

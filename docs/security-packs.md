@@ -61,15 +61,17 @@ to any output.
 
 ### Provider and module drift
 
-The drift scanner reads `.tf` and `.tofu` files. From those files it records `required_version`, `required_providers` entries, and registry `module` blocks. `required_version` is the project runtime. Providers and modules are dependency rows (`provider:<source>`, `module:<source>`).
+The drift scanner reads `.tf` and `.tofu` files, and their JSON forms `.tf.json` and `.tofu.json`. From those files it records `required_version`, `required_providers` entries, and registry `module` blocks. `required_version` is the project runtime. Providers and modules are dependency rows (`provider:<source>`, `module:<source>`).
 
 **Same stem.** OpenTofu loads `x.tofu` and ignores `x.tf` when both are in the same directory. Drift scoring follows that rule. In the example below the Terraform project lists `provider:hashicorp/azurerm` (constraint `~> 3.0`) and `module:terraform-aws-modules/vpc/aws` (constraint `5.2.0`) from `main.tofu`. It does not list `provider:hashicorp/aws` or the module constraint `5.1.0` from `main.tf`. A `.tf` file whose stem has no `.tofu` sibling is still read. The override is per directory: `envs/prod/main.tf` is still read when `envs/staging/main.tofu` exists.
 
 **`.tofu`-only tree.** A directory with no `.tf` file is a Terraform project when it contains a `.tofu` file. Provider and module requirements in those files are drift rows.
 
+**JSON files.** A `.tf.json` or `.tofu.json` file is read for the same requirements, written in [JSON syntax](https://opentofu.org/docs/language/syntax/json/): `terraform.required_version`, `terraform.required_providers` (including the version-only shorthand), `provider` version pins, and registry `module` sources. A directory whose only configuration is `versions.tf.json` is a Terraform project. The same-stem rule applies within each syntax: `x.tofu.json` replaces `x.tf.json`, but `x.tofu` does not replace `x.tf.json`, and `x.tofu.json` does not replace `x.tf`. HCL files are read before JSON files, so when the same provider source is declared in both syntaxes, the HCL constraint is the row, and an HCL `required_version` is used before a JSON one. A JSON file that does not parse is skipped without a message; the other files are still read.
+
 ### Infrastructure findings (`vg scan --iac`)
 
-The infrastructure rules read every `.tf` file and every `.tofu` file. Both files in a same-stem pair are evaluated, including a `.tf` file that drift scoring skipped because a `.tofu` sibling replaced it. The same resource address declared in both files is two findings, because the path is part of the finding, so the ids differ. Copying the same resource into both files reports it twice, once per path, with two ids. Moving the block keeps the id ([Finding identity](#finding-identity)).
+The infrastructure rules read every `.tf` file and every `.tofu` file. They do not read `.tf.json` or `.tofu.json` files. Both files in a same-stem pair are evaluated, including a `.tf` file that drift scoring skipped because a `.tofu` sibling replaced it. The same resource address declared in both files is two findings, because the path is part of the finding, so the ids differ. Copying the same resource into both files reports it twice, once per path, with two ids. Moving the block keeps the id ([Finding identity](#finding-identity)).
 
 `--iac` still needs the Architecture module and the code map, as described above. The ids below are from `vg scan --iac --format json` with pack `iac-cis-v1` version 1. They are `extended.security.findings[].id`.
 

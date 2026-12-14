@@ -843,8 +843,9 @@ export async function runCoreScan(
 
   fileCache.clear();
 
-  if (allProjects.length === 0) {
-    console.log(chalk.yellow('No projects found.'));
+  const emptyScan = allProjects.length === 0;
+  if (emptyScan) {
+    console.log(chalk.yellow('No projects found. Nothing will be saved for upload.'));
   }
 
   const durationMs = Date.now() - scanStart;
@@ -922,7 +923,7 @@ export async function runCoreScan(
   const sarifArtifact = artifact;
   artifact = orderScanArtifactForEmit(artifact);
 
-  if (!opts.noLocalArtifacts && !maxPrivacyMode) {
+  if (!emptyScan && !opts.noLocalArtifacts && !maxPrivacyMode) {
     const vibgrateDir = path.join(rootDir, '.vibgrate');
     await ensureDir(vibgrateDir);
     await writeJsonFile(path.join(vibgrateDir, 'scan_result.json'), artifact);

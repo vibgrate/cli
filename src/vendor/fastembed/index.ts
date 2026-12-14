@@ -10,7 +10,9 @@
  * propagate to consumers — so `npm install -g @vibgrate/cli` printed
  * `npm warn deprecated` on every install/update. Vendoring the one file the
  * CLI actually uses lets us declare `onnxruntime-node@^1.27` (global-agent@4,
- * no deprecated deps) and `tar@^7.5.19` directly.
+ * no deprecated deps) and `tar` directly. The direct range is `^8.1.0`:
+ * 7.5.24 is the last 7.x and still carries the December 2026 highs, and
+ * `tar.x({ file, cwd })` on tar 8.1.0 extracts the gzip model archive.
  *
  * Deliberate divergences from upstream, beyond the dependency bumps:
  *  - Only the dense `FlagEmbedding` path is kept. The sparse SPLADE path
@@ -18,8 +20,9 @@
  *    drops upstream's `@huggingface/hub` dependency.
  *  - Upstream's `progress` dependency is replaced by a ~10-line stderr
  *    progress line (only shown when `showDownloadProgress` is set).
- *  - `import * as tar` (tar 7 has no default export) — the same adaptation the
- *    monorepo previously carried as a pnpm patch.
+ *  - `import * as tar` (the Node build of tar 7 and tar 8 has no default
+ *    export) — the same adaptation the monorepo previously carried as a
+ *    pnpm patch. The call site is `tar.x({ file, cwd })`.
  *
  * Loaded lazily via dynamic import (see engine/embeddings.ts): the modules it
  * needs (`onnxruntime-node`, `tokenizers`, `tar`) are OPTIONAL

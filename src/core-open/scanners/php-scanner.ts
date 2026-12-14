@@ -3,7 +3,7 @@
 // and re-run the vendor script. Apache-2.0.
 import * as path from 'node:path';
 import * as semver from 'semver';
-import { FileCache, readJsonFile } from '../utils/fs.js';
+import { FileCache, pathExists, readJsonFile, readTextFile } from '../utils/fs.js';
 import { recordedSemver } from '../utils/recorded-semver.js';
 import { LockfileParseError, rethrowLockfileParseError } from '../utils/lockfile-parse.js';
 import { lockfileWarningPath, noteComposerLock, withLockfileNotes } from '../utils/lockfile-unknown.js';
@@ -209,6 +209,92 @@ function extractPhpVersion(constraint: string): string | undefined {
   return match?.[0];
 }
 
+/**
+ * A phpenv or asdf version token: `8.3`, `8.3.12`, or a tagged release such
+ * as `8.4.0RC1`, with an optional leading `v` dropped. `system`, `latest` and
+ * a bare major such as `8` do not match, since the runtime is major.minor.
+ */
+const PHP_PIN_VERSION = /^v?(\d+\.\d+(?:\.\d+)?(?:(?:alpha|beta|RC)\d+)?)$/i;
+
+function phpPinVersion(token: string): string | undefined {
+  return PHP_PIN_VERSION.exec(token)?.[1];
+}
+
+/** Non-blank, non-comment lines, with an end-of-line `#` comment removed. */
+function phpPinFileLines(content: string): string[] {
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const lines: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+/**
+ * Runtime from a phpenv `.php-version` file.
+ * Only the first non-blank, non-comment line is read. A non-version value
+ * such as `system` yields no runtime.
+ */
+export function phpVersionFromPhpVersionFile(content: string): string | undefined {
+  const line = phpPinFileLines(content)[0];
+  if (!line) return undefined;
+  return phpPinVersion(line.split(/\s+/)[0]!);
+}
+
+/**
+ * Runtime from an asdf `.tool-versions` `php` entry.
+ * The first version token on that line wins (`php 8.3.12 8.2.20` →
+ * `8.3.12`). A non-version token such as `system` is skipped. A later
+ * `php` line is used only when the earlier one has no version token.
+ */
+export function phpVersionFromToolVersions(content: string): string | undefined {
+  for (const line of phpPinFileLines(content)) {
+    const parts = line.split(/\s+/);
+    if (parts[0]!.toLowerCase() !== 'php') continue;
+    for (const part of parts.slice(1)) {
+      const pin = phpPinVersion(part);
+      if (pin) return pin;
+    }
+  }
+  return undefined;
+}
+
+async function readOptionalProjectFile(
+  dir: string,
+  name: string,
+  cache: FileCache | undefined,
+): Promise<string | undefined> {
+  const filePath = path.join(dir, name);
+  try {
+    const exists = cache ? await cache.pathExists(filePath) : await pathExists(filePath);
+    if (!exists) return undefined;
+    return cache ? await cache.readTextFile(filePath) : await readTextFile(filePath);
+  } catch {
+    // An optional pin file must not fail the project scan.
+    return undefined;
+  }
+}
+
+/**
+ * Interpreter pin for a project whose composer.json declares neither
+ * `require.php` nor `config.platform.php`. `.php-version` wins over
+ * `.tool-versions`.
+ */
+async function phpRuntimeFromPinFiles(
+  dir: string,
+  cache: FileCache | undefined,
+): Promise<string | undefined> {
+  const phpVersionFile = await readOptionalProjectFile(dir, '.php-version', cache);
+  if (phpVersionFile !== undefined) {
+    const pinned = phpVersionFromPhpVersionFile(phpVersionFile);
+    if (pinned) return pinned;
+  }
+  const toolVersions = await readOptionalProjectFile(dir, '.tool-versions', cache);
+  if (toolVersions === undefined) return undefined;
+  return phpVersionFromToolVersions(toolVersions);
+}
+
 // ── PHP project file names ──
 
 const PHP_MANIFEST_FILES = new Set([
@@ -274,7 +360,11 @@ async function scanOnePhpProject(
   const relDir = path.relative(rootDir, dir) || '.';
   const projectName = path.basename(dir === rootDir ? rootDir : dir);
   
-  const { phpVersion: phpVersionConstraint, deps: allDeps } = await parseComposerJson(manifestFile, cache);
+  const { phpVersion: composerPhpVersion, deps: allDeps } = await parseComposerJson(manifestFile, cache);
+  // require.php and config.platform.php win. A project that pins the
+  // interpreter only in phpenv's .php-version or asdf's .tool-versions
+  // otherwise reports no runtime and no runtime lag (#710).
+  const phpVersionConstraint = composerPhpVersion || await phpRuntimeFromPinFiles(dir, cache);
   
   // Try to read composer.lock for exact versions
   const lockPath = path.join(dir, 'composer.lock');

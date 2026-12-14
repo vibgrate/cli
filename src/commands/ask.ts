@@ -235,7 +235,7 @@ function describeAttach(a: AttachResult): { outcome: ActivityOutcome; detail: st
     return { outcome: 'ok', detail: `${started} · already holds this map (${a.published.gitRef})` };
   }
   if (a.published?.status === 'published') {
-    return { outcome: 'ok', detail: `${started} · map published ${a.published.gitRef} · ${a.published.nodeCount} nodes` };
+    return { outcome: 'ok', detail: `${started} · map loaded in the local daemon (${a.published.gitRef}, ${a.published.nodeCount} nodes)` };
   }
   if (a.published?.status === 'failed') {
     return { outcome: 'warn', detail: `${started} · map not published (${a.published.error})` };

@@ -376,7 +376,9 @@ function formatExtended(ext: ExtendedScanResults): string[] {
     lines.push(chalk.bold.underline('  Security Posture'));
     const checks: string[] = [];
     checks.push(sec.lockfilePresent ? chalk.green('Lockfile ✔') : chalk.red('Lockfile ✖'));
-    checks.push(sec.gitignoreCoversEnv ? chalk.green('.env ✔') : chalk.red('.env ✖'));
+    if (sec.envFilePresent || sec.envFilesTracked) {
+      checks.push(sec.envFilesTracked || !sec.gitignoreCoversEnv ? chalk.red('.env ✖') : chalk.green('.env ✔'));
+    }
     checks.push(sec.gitignoreCoversNodeModules ? chalk.green('node_modules ✔') : chalk.yellow('node_modules ✖'));
     if (sec.multipleLockfileTypes) checks.push(chalk.yellow('Multiple lockfiles ⚠'));
     if (sec.envFilesTracked) checks.push(chalk.red('Env files tracked ✖'));

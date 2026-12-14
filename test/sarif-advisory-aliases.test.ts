@@ -121,17 +121,21 @@ describe('vg scan SARIF advisory aliases', () => {
     const run = sarif.runs[0]!;
     expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual([
       'vibgrate/runtime-lag',
-      'vibgrate/vulnerability',
+      'GHSA-zzzz',
+      'GHSA-bbbb',
+      'CVE-2024-1111',
+      'GHSA-cccc',
+      'GHSA-req',
     ]);
 
     const results = run.results;
     expect(results.map((result) => result.ruleId)).toEqual([
       'vibgrate/runtime-lag',
-      'vibgrate/vulnerability',
-      'vibgrate/vulnerability',
-      'vibgrate/vulnerability',
-      'vibgrate/vulnerability',
-      'vibgrate/vulnerability',
+      'GHSA-zzzz',
+      'GHSA-bbbb',
+      'CVE-2024-1111',
+      'GHSA-cccc',
+      'GHSA-req',
     ]);
 
     const vulns = results.slice(1);
@@ -229,7 +233,7 @@ describe('vg scan SARIF advisory aliases', () => {
     const sarif = formatSarif(artifact(findings)) as SarifDoc;
     const results = sarif.runs[0]!.results;
 
-    expect(results.map((result) => result.ruleId)).toEqual(['vibgrate/vulnerability', 'vibgrate/vulnerability']);
+    expect(results.map((result) => result.ruleId)).toEqual(['GHSA-bbbb', 'CVE-2024-1111']);
     expect(results.map((result) => result.properties?.advisoryId)).toEqual(['GHSA-bbbb', 'CVE-2024-1111']);
     expect(results[0]!.properties?.aliases).toEqual(['CVE-2024-1111', 'OSV-1']);
     expect(results[0]!.message.text).toBe(

@@ -162,6 +162,22 @@ describe('visibleTranscript (HOST_UI.md defaults)', () => {
     ];
     expect(visibleTranscript([...turn, ...turn]).activityLines).toBe(2);
   });
+
+  it('collapses consecutive thinking (and interleaved telemetry) into one block', () => {
+    const v = visibleTranscript([
+      { event: 'event', type: 'thinking', text: 'hmm' },
+      { event: 'event', type: 'usage', promptTokens: 10, completionTokens: 1 },
+      { event: 'event', type: 'thinking', text: ' still' },
+      { event: 'event', type: 'step', n: 1 },
+      { event: 'event', type: 'thinking', text: ' weighing' },
+      { event: 'event', type: 'tool-call', name: 'read_file' },
+      { event: 'event', type: 'thinking', text: 'next pause' },
+      { event: 'done', result: { finalText: 'ok' } },
+    ]);
+    expect(v.thinkingBlocks).toBe(2);
+    expect(v.hidden.thinking).toBe(4);
+    expect(v.items.map((i) => i.kind)).toEqual(['answer']);
+  });
 });
 
 describe('resolveAcpTarget', () => {

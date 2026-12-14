@@ -122,7 +122,7 @@ export function registerDaemon(program: Command): void {
             semanticPayload.worker === 'unavailable'
               ? c.dim(semanticPayload.reason ?? 'semantic off — lexical only')
               : semanticPayload.slots.length === 0
-                ? c.dim('no map published yet — run `vg build` in a repo (the index follows the graph slot)')
+                ? c.dim('no map in the local daemon yet — run `vg build` in a repo (the index follows the graph slot)')
                 : `${ready.length}/${semanticPayload.slots.length} index(es) ready · ${vectors} vector(s)` +
                   (semanticPayload.model ? ` · ${semanticPayload.model}` : '');
           info(`  semantic · worker ${semanticPayload.worker} · ${detail}`);

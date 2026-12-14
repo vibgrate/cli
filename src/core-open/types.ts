@@ -1148,6 +1148,11 @@ export interface VibgrateConfig {
    * (0–1). `--fail-on-epss` replaces it. A missing score is not 0.
    */
   failOnEpss?: number;
+  /**
+   * Upload scan results to Vibgrate Cloud after `vg scan`, the same as `--push`.
+   * A saved login or `VIBGRATE_DSN` does not upload on its own. Default: false.
+   */
+  push?: boolean;
   /** Review settings for `vg review` and the GitHub App's Vibgrate Review check. */
   review?: ReviewSettingsConfig;
 }
@@ -1330,6 +1335,11 @@ export interface SecurityPostureResult {
   lockfilePresent: boolean;
   multipleLockfileTypes: boolean;
   gitignoreCoversEnv: boolean;
+  /**
+   * True when a root env file exists (`.env`, `.env.local`, `.env.development`,
+   * `.env.production`). A gitignore pattern alone is not an env file.
+   */
+  envFilePresent?: boolean;
   gitignoreCoversNodeModules: boolean;
   envFilesTracked: boolean;
   lockfileTypes: string[];

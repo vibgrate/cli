@@ -227,6 +227,15 @@ function parsePom(xml: string, filePath: string): PomData {
     parentVersion: parent?.version,
   });
 
+  // Properties above are the declared runtime. When none of them is set, the
+  // version often lives on maven-compiler-plugin instead. Seed first so a
+  // ${...} reference in that configuration can resolve, including project
+  // coordinates. An explicit property still wins because this runs only when
+  // javaVersion is still unset.
+  if (!javaVersion) {
+    javaVersion = javaVersionFromCompilerPlugin(project, properties);
+  }
+
   // Extract dependencies. Top-level blocks are stored first. The scan
   // keeps the first versioned coordinate, so a later profile entry does not
   // replace a top-level row.
@@ -324,6 +333,49 @@ function markProfileOnlyDependency(dep: PomDependency): PomDependency {
 
 function resolveProperty(value: string, properties: Record<string, string>): string {
   return resolveMavenProperty(value, properties);
+}
+
+const COMPILER_PLUGIN_VERSION_KEYS = ['release', 'source', 'target'] as const;
+
+/**
+ * Java version from `maven-compiler-plugin` when no POM property set one.
+ * `<build><plugins>` is checked before `<pluginManagement>` (one plugin or an
+ * array). Within a plugin, `<release>` wins over `<source>`, then `<target>`.
+ * The value is passed through `resolveProperty`, so `${jdk.version}` works.
+ * An unresolved reference is skipped so a later concrete key can still apply.
+ */
+function javaVersionFromCompilerPlugin(
+  project: {
+    build?: {
+      plugins?: { plugin?: unknown };
+      pluginManagement?: { plugins?: { plugin?: unknown } };
+    };
+  },
+  properties: Record<string, string>,
+): string | undefined {
+  const pluginLists = [
+    project.build?.plugins?.plugin,
+    project.build?.pluginManagement?.plugins?.plugin,
+  ];
+  for (const pluginList of pluginLists) {
+    for (const plugin of xmlList<Record<string, unknown>>(
+      pluginList as Record<string, unknown> | Record<string, unknown>[] | undefined,
+    )) {
+      if (!plugin || typeof plugin !== 'object') continue;
+      if (String(plugin.artifactId ?? '').trim() !== 'maven-compiler-plugin') continue;
+      const configuration = plugin.configuration;
+      if (!configuration || typeof configuration !== 'object') continue;
+      const config = configuration as Record<string, unknown>;
+      for (const key of COMPILER_PLUGIN_VERSION_KEYS) {
+        const raw = config[key];
+        if (typeof raw !== 'string' && typeof raw !== 'number') continue;
+        const resolved = resolveProperty(String(raw), properties).trim();
+        if (!resolved || resolved.includes('${')) continue;
+        return resolved;
+      }
+    }
+  }
+  return undefined;
 }
 
 /** A coordinate is recorded only when group, artifact, and version are all concrete. */
@@ -543,6 +595,62 @@ function pushGradleCoord(
   });
 }
 
+/**
+ * Map notation in either DSL, with or without parentheses, keys in any order.
+ *
+ * Groovy: `implementation group: 'g', name: 'a', version: '1'`
+ *         `testImplementation(group: "g", name: "a", version: "1")`
+ * Kotlin: `implementation(group = "g", name = "a", version = "1")`
+ *
+ * A missing `version` key is the same coordinate as a string with no version
+ * (`implementation 'g:a'`). The built notation goes through `pushGradleCoord`
+ * so the configuration name, section rules, and de-duplication stay shared
+ * with string notation. Quoted values only — an unquoted token such as
+ * `transitive: false` is skipped so a later version key is still read.
+ */
+function pushGradleMapDeps(
+  events: GradleDepEvent[],
+  content: string,
+  variables: ReadonlyMap<string, string>,
+): void {
+  const startRe = new RegExp(
+    `\\b(?:${GRADLE_CONFIG_NAMES})\\s*\\(?\\s*(?=(?:group|name|version)\\s*[:=])`,
+    'g',
+  );
+  const pairRe = /([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(?:(['"])([^'"]*)\2|([^,\s)]+))/y;
+  let match: RegExpExecArray | null;
+  while ((match = startRe.exec(content)) !== null) {
+    const fields = new Map<string, string>();
+    let cursor = match.index + match[0].length;
+    let expectComma = false;
+    while (cursor <= content.length) {
+      const separator = expectComma ? /\s*,\s*/y : /\s*/y;
+      separator.lastIndex = cursor;
+      const gap = separator.exec(content);
+      if (!gap) break;
+      if (expectComma && !gap[0].includes(',')) break;
+      const at = cursor + gap[0].length;
+      pairRe.lastIndex = at;
+      const pair = pairRe.exec(content);
+      if (!pair) break;
+      const key = pair[1]!;
+      if (pair[2] && (key === 'group' || key === 'name' || key === 'version')) {
+        fields.set(key, pair[3] ?? '');
+      }
+      cursor = pairRe.lastIndex;
+      expectComma = true;
+    }
+    const groupId = fields.get('group');
+    const artifactId = fields.get('name');
+    if (groupId && artifactId) {
+      const version = fields.get('version');
+      const notation = version ? `${groupId}:${artifactId}:${version}` : `${groupId}:${artifactId}`;
+      pushGradleCoord(events, match.index, notation, bareGradleConfiguration(match[0]), variables);
+    }
+    startRe.lastIndex = Math.max(cursor, match.index + match[0].length);
+  }
+}
+
 export function parseGradleBuild(
   content: string,
   filePath: string,
@@ -590,6 +698,8 @@ export function parseGradleBuild(
   while ((match = platformRegex.exec(content)) !== null) {
     pushGradleCoord(events, match.index, match[1]!, 'platform', variables);
   }
+
+  pushGradleMapDeps(events, content, variables);
 
   if (catalog) {
     for (const use of gradleCatalogUses(content, catalog, GRADLE_CONFIG_NAMES)) {
@@ -718,6 +828,89 @@ async function findJavaManifests(rootDir: string): Promise<string[]> {
   return findFiles(rootDir, (name) => JAVA_MANIFEST_FILES.has(name));
 }
 
+/**
+ * Java version from a jenv, SDKMAN or asdf version name: the first `-`-separated
+ * part that starts with a digit, so `17`, `openjdk64-17.0.10`, `17.0.10-tem` and
+ * `temurin-17.0.10+7` all give `17`, the major a build file declares. The legacy
+ * `1.8` form stays `1.8`, as a build file writes it. `system` and other names
+ * without a version give none.
+ */
+export function javaPinVersion(name: string): string | undefined {
+  for (const part of name.split('-')) {
+    const match = /^(\d+)(?:\.(\d+))?/.exec(part);
+    if (!match) continue;
+    return match[1] === '1' && match[2] !== undefined ? `1.${match[2]}` : match[1];
+  }
+  return undefined;
+}
+
+/** Non-blank lines with a `#` comment removed, after any byte order mark. */
+function pinFileLines(content: string): string[] {
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const lines: string[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+/** Java version from jenv's `.java-version`: the first token of its first line. */
+export function javaVersionFromJavaVersionFile(content: string): string | undefined {
+  const line = pinFileLines(content)[0];
+  return line ? javaPinVersion(line.split(/\s+/)[0]!) : undefined;
+}
+
+/** Java version from the `java=` entry of SDKMAN's `.sdkmanrc`, such as `java=17.0.10-tem`. */
+export function javaVersionFromSdkmanrc(content: string): string | undefined {
+  for (const line of pinFileLines(content)) {
+    const match = /^java\s*=\s*(\S+)/.exec(line);
+    if (match) return javaPinVersion(match[1]!);
+  }
+  return undefined;
+}
+
+/**
+ * Java version from the `java` entry of asdf's `.tool-versions`: the first of its
+ * names with a version in it, so `java system temurin-17.0.10` gives `17`.
+ */
+export function javaVersionFromToolVersions(content: string): string | undefined {
+  for (const line of pinFileLines(content)) {
+    const [tool, ...names] = line.split(/\s+/);
+    if (tool !== 'java') continue;
+    for (const name of names) {
+      const version = javaPinVersion(name);
+      if (version) return version;
+    }
+  }
+  return undefined;
+}
+
+/** Pin files in the order they win: jenv, then SDKMAN, then asdf. */
+const JAVA_PIN_FILES: ReadonlyArray<readonly [string, (content: string) => string | undefined]> = [
+  ['.java-version', javaVersionFromJavaVersionFile],
+  ['.sdkmanrc', javaVersionFromSdkmanrc],
+  ['.tool-versions', javaVersionFromToolVersions],
+];
+
+/**
+ * Java version pinned beside the manifest, for a build that declares none.
+ * A missing, unreadable or unparsable pin file is skipped.
+ */
+async function javaVersionFromPinFiles(dir: string, io: LockfileIo): Promise<string | undefined> {
+  for (const [name, read] of JAVA_PIN_FILES) {
+    const file = path.join(dir, name);
+    try {
+      if (!(await io.exists(file))) continue;
+      const version = read(await io.readText(file));
+      if (version) return version;
+    } catch {
+      // An optional pin file must not fail the project scan.
+    }
+  }
+  return undefined;
+}
+
 async function scanOneJavaProject(
   dir: string,
   manifestFiles: string[],
@@ -792,6 +985,11 @@ async function scanOneJavaProject(
       }
     }
   }
+
+  // POM properties, maven-compiler-plugin and the Gradle toolchain win. A build
+  // that pins the JDK only with jenv, SDKMAN or asdf otherwise reports no
+  // runtime and no runtime lag (#711).
+  if (!javaVersion) javaVersion = await javaVersionFromPinFiles(dir, lockIo);
 
   // Determine Java runtime lag
   let runtimeMajorsBehind: number | undefined;

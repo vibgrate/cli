@@ -289,6 +289,7 @@ const SHAPE_CHECKS: readonly ShapeCheck[] = [
   { key: 'thresholds', ok: isRecord, expect: 'a mapping of threshold settings' },
   { key: 'driftBudget', ok: isRecord, expect: 'a mapping of budget settings' },
   { key: 'failOnEpss', ok: isUnitInterval, expect: 'a number from 0 to 1, for example failOnEpss: 0.1' },
+  { key: 'push', ok: (value) => typeof value === 'boolean', expect: 'true or false' },
   { key: 'review', ok: isRecord, expect: 'a mapping of review settings' },
 ];
 
