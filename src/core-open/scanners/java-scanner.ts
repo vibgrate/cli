@@ -1,6 +1,7 @@
 // VENDORED from @vibgrate/core-open (packages/vibgrate-core-open) by
 // scripts/vendor-core-open.mjs. Do not edit here — change the source package
 // and re-run the vendor script. Apache-2.0.
+import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as semver from 'semver';
 import { XMLParser } from 'fast-xml-parser';
@@ -151,6 +152,14 @@ interface PomDependency {
   optional?: boolean;
 }
 
+/** `<parent>` as written. `relativePath` is absent when the POM has no such element. */
+interface PomParent {
+  groupId: string;
+  artifactId: string;
+  version: string;
+  relativePath?: string;
+}
+
 interface PomData {
   groupId?: string;
   artifactId: string;
@@ -159,7 +168,9 @@ interface PomData {
   javaVersion?: string;
   dependencies: PomDependency[];
   modules: string[];
-  parent?: { groupId: string; artifactId: string; version: string };
+  parent?: PomParent;
+  /** Top-level `<dependencyManagement>` entries as written, for a child's inherited versions. */
+  managementPins: ManagedPin[];
   properties: Record<string, string>;
 }
 
@@ -171,18 +182,12 @@ function parsePom(xml: string, filePath: string): PomData {
       artifactId: path.basename(path.dirname(filePath)),
       dependencies: [],
       modules: [],
+      managementPins: [],
       properties: {},
     };
   }
 
-  const properties: Record<string, string> = {};
-  if (project.properties && typeof project.properties === 'object') {
-    for (const [key, val] of Object.entries(project.properties)) {
-      if (typeof val === 'string' || typeof val === 'number') {
-        properties[key] = String(val);
-      }
-    }
-  }
+  const properties = readPomProperties(project);
 
   // Extract Java version from properties
   let javaVersion: string | undefined;
@@ -200,14 +205,7 @@ function parsePom(xml: string, filePath: string): PomData {
   // Parent coordinates are known before dependencies so `${project.version}`
   // and `${project.groupId}` can fall back to them. An explicit `<properties>`
   // entry still wins; see `seedMavenProjectProperties`.
-  let parent: PomData['parent'];
-  if (project.parent?.groupId && project.parent?.artifactId) {
-    parent = {
-      groupId: String(project.parent.groupId),
-      artifactId: String(project.parent.artifactId),
-      version: String(project.parent.version ?? ''),
-    };
-  }
+  const parent = readPomParent(project);
 
   const declaredGroupId = project.groupId != null ? String(project.groupId) : undefined;
   const declaredVersion = project.version != null ? String(project.version) : undefined;
@@ -292,7 +290,32 @@ function parsePom(xml: string, filePath: string): PomData {
     dependencies,
     modules,
     parent,
+    managementPins: readManagedPins(project),
     properties,
+  };
+}
+
+/** `<properties>` entries whose value is text or a number. */
+function readPomProperties(project: { properties?: unknown }): Record<string, string> {
+  const properties: Record<string, string> = {};
+  if (project.properties && typeof project.properties === 'object') {
+    for (const [key, val] of Object.entries(project.properties)) {
+      if (typeof val === 'string' || typeof val === 'number') {
+        properties[key] = String(val);
+      }
+    }
+  }
+  return properties;
+}
+
+function readPomParent(project: { parent?: Record<string, unknown> }): PomParent | undefined {
+  const node = project.parent;
+  if (!node?.groupId || !node.artifactId) return undefined;
+  return {
+    groupId: String(node.groupId),
+    artifactId: String(node.artifactId),
+    version: String(node.version ?? ''),
+    ...(node.relativePath == null ? {} : { relativePath: String(node.relativePath) }),
   };
 }
 
@@ -333,6 +356,185 @@ function markProfileOnlyDependency(dep: PomDependency): PomDependency {
 
 function resolveProperty(value: string, properties: Record<string, string>): string {
   return resolveMavenProperty(value, properties);
+}
+
+// ── Parent POMs (#720) ──
+
+/** Maven's default `<relativePath>`. */
+const DEFAULT_PARENT_RELATIVE_PATH = '../pom.xml';
+
+/** A top-level `<dependencyManagement>` entry, as written. */
+interface ManagedPin {
+  groupId: string;
+  artifactId: string;
+  version: string;
+  scope: string;
+}
+
+/** Top-level `<dependencyManagement>` entries. `<profiles>` are not read. */
+function readManagedPins(project: { dependencyManagement?: { dependencies?: unknown } }): ManagedPin[] {
+  const container = project.dependencyManagement?.dependencies;
+  if (!container || typeof container !== 'object') return [];
+  const pins: ManagedPin[] = [];
+  for (const d of xmlList<Record<string, unknown>>(
+    (container as { dependency?: Record<string, unknown> | Record<string, unknown>[] }).dependency,
+  )) {
+    if (!d || typeof d !== 'object' || !d.groupId || !d.artifactId) continue;
+    pins.push({
+      groupId: String(d.groupId),
+      artifactId: String(d.artifactId),
+      version: d.version == null ? '' : String(d.version),
+      scope: d.scope == null ? '' : String(d.scope).trim(),
+    });
+  }
+  return pins;
+}
+
+/** What a parent POM in the scanned directory passes down to a child. */
+interface PomAncestor {
+  /** `<properties>` as written in that file. */
+  properties: Record<string, string>;
+  /** Top-level `<dependencyManagement>` only. `<profiles>` in a parent are not read. */
+  pins: ManagedPin[];
+  /** That file's own `<parent>`, to continue the walk. */
+  parent?: PomParent;
+}
+
+function isWithinRoot(target: string, rootDir: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(target));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * The parent file Maven reads from the checkout: `<relativePath>` from the
+ * child's directory, `../pom.xml` when the element is absent, and the
+ * `pom.xml` inside it when the path is a directory. Maven reads `\` as a
+ * separator too. An empty `<relativePath/>` turns the local lookup off. A
+ * file outside the scanned directory is not read, including through a
+ * symlink, so the result is the file's real path.
+ */
+async function locateParentPom(
+  childDir: string,
+  relativePath: string | undefined,
+  rootDir: string,
+  io: LockfileIo,
+): Promise<string | null> {
+  const written = relativePath?.trim().replace(/\\/g, '/');
+  if (written === '') return null;
+  const target = path.resolve(childDir, written ?? DEFAULT_PARENT_RELATIVE_PATH);
+  for (const candidate of [path.join(target, 'pom.xml'), target]) {
+    if (!isWithinRoot(candidate, rootDir) || !(await io.exists(candidate))) continue;
+    try {
+      const real = await realpath(candidate);
+      return isWithinRoot(real, await realpath(rootDir)) ? real : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * A parent POM, when it is the one the child names. Maven takes a file from
+ * `<relativePath>` only when its groupId, artifactId and version, as written,
+ * match the child's `<parent>`, and otherwise goes to a repository, which is
+ * not read here. A groupId or version the file leaves out comes from its own
+ * `<parent>`.
+ */
+function readPomAncestor(xml: string, wanted: PomParent): PomAncestor | null {
+  const project = parser.parse(xml)?.project;
+  if (!project || typeof project !== 'object') return null;
+  const parent = readPomParent(project);
+  const groupId = project.groupId != null ? String(project.groupId) : parent?.groupId;
+  const artifactId = project.artifactId != null ? String(project.artifactId) : undefined;
+  const version = project.version != null ? String(project.version) : parent?.version;
+  if (groupId !== wanted.groupId || artifactId !== wanted.artifactId) return null;
+  if (version && wanted.version && version !== wanted.version) return null;
+
+  return { properties: readPomProperties(project), pins: readManagedPins(project), ...(parent ? { parent } : {}) };
+}
+
+/**
+ * The parent POMs of `pomFile` that are in the scanned directory, nearest
+ * first. The walk stops at the first parent that is missing, unreadable,
+ * outside the scanned directory, for other coordinates, or already visited
+ * (compared by real path, so a symlink cannot make the walk endless).
+ */
+async function loadPomAncestors(
+  pomFile: string,
+  parent: PomParent,
+  rootDir: string,
+  io: LockfileIo,
+): Promise<PomAncestor[]> {
+  const ancestors: PomAncestor[] = [];
+  const visited = new Set([await realpath(pomFile).catch(() => path.resolve(pomFile))]);
+  let wanted: PomParent | undefined = parent;
+  let dir = path.dirname(path.resolve(pomFile));
+  while (wanted) {
+    const file = await locateParentPom(dir, wanted.relativePath, rootDir, io);
+    if (!file || visited.has(file)) break;
+    visited.add(file);
+    let ancestor: PomAncestor | null;
+    try {
+      ancestor = readPomAncestor(await io.readText(file), wanted);
+    } catch {
+      // A parent that cannot be read leaves the child's versions as they are.
+      break;
+    }
+    if (!ancestor) break;
+    ancestors.push(ancestor);
+    wanted = ancestor.parent;
+    dir = path.dirname(file);
+  }
+  return ancestors;
+}
+
+/**
+ * A `<dependency>` with no `<version>` takes the version that the nearest
+ * parent manages, as Maven's inheritance does. A coordinate that this POM
+ * gives a version anywhere (a dependency, its own `<dependencyManagement>`,
+ * or a profile) keeps the row it has without parents, so a parent only adds
+ * rows. Managed entries are resolved with the child's properties: a property
+ * the child sets wins, and `${project.version}` is the child's version. The
+ * managed `<scope>` applies when the child entry has none, including a scope
+ * from a versionless entry in the child's own `<dependencyManagement>`.
+ * `<optional>` is not managed, as in Maven. A BOM import
+ * (`<scope>import</scope>`) is not followed. A version that still contains
+ * `${` is dropped later by `mavenCoordinateReady`, so no version is invented.
+ */
+function withInheritedVersions(pom: PomData, ancestors: PomAncestor[]): PomDependency[] {
+  if (ancestors.length === 0) return pom.dependencies;
+
+  const properties: Record<string, string> = {};
+  for (const ancestor of [...ancestors].reverse()) Object.assign(properties, ancestor.properties);
+  Object.assign(properties, pom.properties);
+
+  // This POM first, then the nearest parent. A nearer entry wins field by
+  // field, so a version and a scope can come from different files.
+  const managed = new Map<string, { version: string; scope: string }>();
+  for (const pins of [pom.managementPins, ...ancestors.map((ancestor) => ancestor.pins)]) {
+    for (const pin of pins) {
+      if (pin.scope.toLowerCase() === 'import') continue;
+      const key = `${resolveProperty(pin.groupId, properties)}:${resolveProperty(pin.artifactId, properties)}`;
+      const entry = managed.get(key) ?? { version: '', scope: '' };
+      if (!entry.version && pin.version) entry.version = resolveProperty(pin.version, properties).trim();
+      if (!entry.scope && pin.scope) entry.scope = resolveProperty(pin.scope, properties).trim();
+      managed.set(key, entry);
+    }
+  }
+
+  const versionedHere = new Set(
+    pom.dependencies.filter((dep) => dep.version).map((dep) => `${dep.groupId}:${dep.artifactId}`),
+  );
+  return pom.dependencies.map((dep) => {
+    const key = `${dep.groupId}:${dep.artifactId}`;
+    if (versionedHere.has(key)) return dep;
+    const pin = managed.get(key);
+    if (!pin?.version) return dep;
+    const filled: PomDependency = { ...dep, version: pin.version };
+    if (!dep.scope && pin.scope) filled.scope = pin.scope;
+    return filled;
+  });
 }
 
 const COMPILER_PLUGIN_VERSION_KEYS = ['release', 'source', 'target'] as const;
@@ -949,7 +1151,12 @@ async function scanOneJavaProject(
       if (pom.artifactId) projectName = pom.artifactId;
       if (pom.javaVersion) javaVersion = pom.javaVersion;
 
-      for (const dep of pom.dependencies) {
+      // A <dependency> with no <version> can take it from a parent POM in the
+      // scanned directory.
+      const ancestors = pom.parent && pom.dependencies.some((dep) => !dep.version)
+        ? await loadPomAncestors(f, pom.parent, rootDir, lockIo)
+        : [];
+      for (const dep of withInheritedVersions(pom, ancestors)) {
         const key = `${dep.groupId}:${dep.artifactId}`;
         if (!allDeps.has(key) && mavenCoordinateReady(dep)) {
           allDeps.set(key, dep);

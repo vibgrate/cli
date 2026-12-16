@@ -14,6 +14,8 @@ backward compatible.
 
 ### Added
 
+- **`vg scan` reads a Maven child's missing versions from its parent POM, so `vg sbom export` includes those dependencies.** A `<dependency>` with no `<version>` gets the version that the nearest POM in its `<parent>` chain manages in `<dependencyManagement>`. Parents are found through `<relativePath>`, `../pom.xml` by default, inside the scanned directory, and must match the child's `<parent>` coordinates. Nothing is fetched from Maven Central. A coordinate that the child POM gives a version anywhere keeps its row. Managed `${…}` values use the child's properties, and the managed `<scope>` applies when the child sets none. An imported BOM and a parent's `<profiles>` block are not read. `vg build` is unchanged (#720).
+
 - **`vg scan` links Elixir umbrella apps and path dependencies.** An app that
   depends on a sibling with `in_umbrella: true` records that sibling when both
   Mix projects are in the scan. The sibling directory is the umbrella
