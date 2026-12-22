@@ -13,9 +13,11 @@ import type { RuntimeCatalog } from '../runtimes/types.js';
 import type { ProjectScan, DependencyRow, DetectedFramework, ProjectReference } from '../types.js';
 import { compareCodeUnits } from '../utils/code-unit.js';
 
+// Element text stays a string. As a number, `<Version>1.10</Version>` would be 1.1.
 const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
+  parseTagValue: false,
 });
 
 /** Known .NET framework packages to track */

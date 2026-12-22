@@ -24,9 +24,11 @@ import type { ProjectScan, DependencyRow, DepSection, DetectedFramework, Project
 import { compareCodeUnits } from '../utils/code-unit.js';
 import { resolveMavenProperty, seedMavenProjectProperties } from '../utils/maven-properties.js';
 
+// Element text stays a string. As a number, `<version>1.10</version>` would be 1.1.
 const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
+  parseTagValue: false,
 });
 
 /** Well-known Java frameworks and libraries to track */
