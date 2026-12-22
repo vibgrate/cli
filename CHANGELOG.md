@@ -26,6 +26,8 @@ backward compatible.
 
 ### Fixed
 
+- **`vg scan` keeps the trailing zero in Maven and NuGet versions such as `1.10` and `2.0`.** A `<version>` in a `pom.xml`, and a `<Version>` or `<VersionOverride>` element in a .NET project file or `Directory.Packages.props`, was read as a number, so `1.10` became `1.1`. The scan row and the SBOM then named another release, and for Maven, `--vulns` checked that other release. `currentSpec` is now the text in the file. A Java version such as `11.0.22` now also finds its end-of-life date.
+
 - **`vg scan` reports a .NET runtime inherited from `Directory.Build.props`.** A project that sets neither `TargetFramework` nor `TargetFrameworks` takes them from the nearest `Directory.Build.props` between that project and the scanned directory. A value in the project file wins. A value that contains `$(`, such as `$(DefaultTfm)`, is not reported as a runtime (#627).
 
 - **`vg scan` reads OpenTofu `.tofu` files for provider and module drift.** `required_providers`, `required_version`, and registry `module` blocks in a `.tofu` file are scored, including a tree that has no `.tf` file. When `x.tf` and `x.tofu` are in the same directory, only `x.tofu` is read. A `.tf` file with no `.tofu` sibling is unchanged. The file list used when there is no file index also includes `terraform.tf` and the `.tofu` names of the usual root files (#622).

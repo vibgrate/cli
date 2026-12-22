@@ -53,8 +53,8 @@ export function extractCycle(type: string, runtime: string | undefined | null): 
       return m ? m[1] : null;
     }
     case 'java': {
-      // "1.8" → "8"; "17" → "17"
-      const legacy = runtime.match(/1\.(\d+)/);
+      // "1.8" → "8"; "17" → "17"; "21.0" → "21"
+      const legacy = runtime.match(/(?<![\d.])1\.(\d+)/);
       if (legacy) return legacy[1];
       const m = runtime.match(/(\d+)/);
       return m ? m[1] : null;
