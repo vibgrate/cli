@@ -48,6 +48,8 @@ backward compatible.
   overrides are Compose files. A directory that has more than one is parsed
   in full. Image rows stay deduplicated on name and tag (#580).
 
+- **`vg scan` keeps the dependencies that come after one with extras in `pyproject.toml`.** A requirement such as `celery[redis]>=5.4` ended the `[project]` `dependencies` list at its `]`. That package got `[redis` as its version, and every package after it was missing from the scan, the SBOM and `--vulns`. A `]` in a comment cut the list the same way. The list is now read up to its own closing bracket.
+
 - **`vg scan` expands PEP 735 `{include-group}` entries in `[dependency-groups]`.**
   An include pulls in that group's requirements from the same `pyproject.toml`.
   Group names are normalised (lowercase; runs of `-`, `_`, and `.` collapse to
