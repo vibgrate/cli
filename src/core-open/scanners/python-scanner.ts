@@ -540,7 +540,11 @@ function skipTomlString(text: string, start: number): number {
   const quote = text[start]!;
   if (text.startsWith(quote + quote + quote, start)) {
     const end = text.indexOf(quote + quote + quote, start + 3);
-    return end === -1 ? text.length : end + 3;
+    if (end === -1) return text.length;
+    // The text itself may end in one or two quotes, right before the closing three.
+    let next = end + 3;
+    while (text[next] === quote) next++;
+    return next;
   }
   let i = start + 1;
   while (i < text.length) {
@@ -610,10 +614,10 @@ function collectQuotedStrings(body: string, out: string[]): void {
     }
     if (ch === '"' || ch === "'") {
       if (body.startsWith(ch + ch + ch, i)) {
-        const end = body.indexOf(ch + ch + ch, i + 3);
-        if (end === -1) return;
-        out.push(body.slice(i + 3, end));
-        i = end + 3;
+        if (!body.includes(ch + ch + ch, i + 3)) return;
+        const next = skipTomlString(body, i);
+        out.push(body.slice(i + 3, next - 3));
+        i = next;
         continue;
       }
       let j = i + 1;
@@ -1060,12 +1064,15 @@ function parsePyprojectToml(content: string): PyProjectToml {
   const pyVerMatch = content.match(PYPROJECT_REQUIRES_PYTHON);
   if (pyVerMatch) result.pythonVersion = tomlStringGroup(pyVerMatch, 1);
 
-  // Parse [project] dependencies = [...]
-  const depsBlockMatch = content.match(/^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m);
-  if (depsBlockMatch) {
+  // Parse [project] dependencies = [...]. A `]` inside a quoted requirement
+  // (`celery[redis]>=5.4`) or a comment does not end the array.
+  const depsStart = /^\s*dependencies\s*=\s*\[/m.exec(content);
+  const depsOpen = depsStart ? depsStart.index + depsStart[0].length : -1;
+  const depsClose = depsStart ? indexOfClosingBracket(content, depsOpen) : -1;
+  if (depsClose !== -1) {
     // Requirement strings in either quote style, as in the extras tables.
     const requirements: string[] = [];
-    collectQuotedStrings(depsBlockMatch[1]!, requirements);
+    collectQuotedStrings(content.slice(depsOpen, depsClose), requirements);
     for (const requirement of requirements) {
       const dep = parseRequirementLine(requirement);
       if (dep) rows.push(dep);
