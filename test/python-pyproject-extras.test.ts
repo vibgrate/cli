@@ -109,11 +109,21 @@ describe('pyproject.toml: requirements with extras in [project] dependencies', (
     const project = await scan([
       `dependencies = ["""tomli>=2; python_version < "3.11"""", """click>=8; extra == """"", "flask>=3.0"]`,
       'keywords = ["queue"]',
+      '',
+      '[project.optional-dependencies]',
+      `docs = ["""sphinx>=7; python_version >= "3.11"""", "furo>=2024.8.6"]`,
+      '',
+      '[dependency-groups]',
+      `dev = ["""pytest>=8; python_version >= "3.9"""", "ruff>=0.6"]`,
     ]);
 
     expect(deps(project)).toEqual([
       ['click', '>=8', 'dependencies'],
       ['flask', '>=3.0', 'dependencies'],
+      ['furo', '>=2024.8.6', 'optionalDependencies'],
+      ['pytest', '>=8', 'devDependencies'],
+      ['ruff', '>=0.6', 'devDependencies'],
+      ['sphinx', '>=7', 'optionalDependencies'],
       ['tomli', '>=2', 'dependencies'],
     ]);
   });

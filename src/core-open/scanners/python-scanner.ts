@@ -704,9 +704,11 @@ function readTomlStringAt(text: string, start: number): { value: string; next: n
   const quote = text[start];
   if (quote !== '"' && quote !== "'") return null;
   if (text.startsWith(quote + quote + quote, start)) {
-    const end = text.indexOf(quote + quote + quote, start + 3);
-    if (end === -1) return { value: text.slice(start + 3), next: text.length };
-    return { value: text.slice(start + 3, end), next: end + 3 };
+    if (!text.includes(quote + quote + quote, start + 3)) {
+      return { value: text.slice(start + 3), next: text.length };
+    }
+    const next = skipTomlString(text, start);
+    return { value: text.slice(start + 3, next - 3), next };
   }
   let j = start + 1;
   let value = '';
