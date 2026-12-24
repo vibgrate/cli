@@ -17,8 +17,12 @@ import { afterEach, describe, expect, it } from 'vitest';
  * - scan JSON is compared as data, not bytes. Extended scanners finish
  *   concurrently, so object key order can differ between two runs of the
  *   same tree. A decoy version, config value, or path is still a failure.
- * - stderr progress lines include elapsed time (`0.1s`). Those durations
- *   are rewritten to `<duration>`.
+ * - stderr progress lines include elapsed time (`0.1s`). On the summary
+ *   line it is rewritten to `<duration>`. On a step it is dropped, because
+ *   a step only prints it from 100 ms up.
+ * - stderr lines are sorted. Extended scanners print their line when they
+ *   finish, so two of them can swap places. A line that is changed,
+ *   missing, or extra is still a failure.
  *
  * `vg sbom export` takes `--root <dir>` rather than a positional path. The
  * export is run against one scan artifact from both working directories.
@@ -75,6 +79,7 @@ function fixture(): { parent: string; decoy: string; target: string } {
     'package.json': `${JSON.stringify({
       name: 'cwd-decoy-pkg',
       version: '0.0.1',
+      type: 'module',
       dependencies: { 'left-pad': '9.9.9', 'decoy-only-pkg': '8.8.8' },
     }, null, 2)}\n`,
     'package-lock.json': lockfile('cwd-decoy-pkg', { 'left-pad': '9.9.9', 'decoy-only-pkg': '8.8.8' }),
@@ -83,6 +88,9 @@ function fixture(): { parent: string; decoy: string; target: string } {
     'node_modules/cwd-installed-only/package.json': `${JSON.stringify({ name: 'cwd-installed-only', version: '6.6.6' })}\n`,
     '.vibgrate/config.yml': 'exclude:\n  - from-cwd-decoy-config/**\ndriftBudget:\n  mode: warn\n  maxScore: 13\n',
     'src/decoy.ts': 'export const CWD_DECOY_SOURCE = 1;\n',
+    // The target has no Dockerfile, schema or module type, so a scanner that reads the decoy changes the scan JSON.
+    Dockerfile: 'FROM node:9.9.9\n',
+    'schema.prisma': 'model CwdDecoy {\n  id Int @id\n}\n',
   });
   writeProject(target, {
     'package.json': `${JSON.stringify({
@@ -135,9 +143,16 @@ function assertNoDecoy(label: string, text: string, decoy: string): void {
   }
 }
 
-/** Progress elapsed time is wall-clock. The words around it are not. */
+/** Progress elapsed time and line order are wall-clock. The words in the lines are not. */
 function normalizeStderr(text: string, target: string): string {
-  return text.split(target).join('<target>').replace(/\b\d+(?:\.\d+)?s\b/g, '<duration>');
+  return text
+    .split(target)
+    .join('<target>')
+    .replace(/ · \d+(?:\.\d+)?s$/gm, '')
+    .replace(/\b\d+(?:\.\d+)?s\b/g, '<duration>')
+    .split('\n')
+    .sort()
+    .join('\n');
 }
 
 /** Drop wall-clock fields. Rewrite the target's absolute path and nothing else. */
